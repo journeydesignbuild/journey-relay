@@ -1,5 +1,5 @@
 {
-  "version": "1.17.1",
+  "version": "1.17.2",
   "notes": "Picking the Journey Relay folder itself (or a folder inside it) in Settings no longer nests a second Journey Relay folder; a nested choice is corrected automatically.",
   "files": [
     "main.js",
@@ -8,6 +8,9 @@
     "index.html",
     "styles.css",
     "README.md",
-    "package.json"
+    "package.json",
+    "assets/icon.png",
+    "assets/icon.ico",
+    "assets/mark.svg"
   ]
 }

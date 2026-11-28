@@ -268,6 +268,7 @@ module.exports = (win, app) => {
       check('22. Side reply with a request is relayed; one with REQUESTS: NONE is not', ok22 && b22c === b22b, `relayed=${ok22}; NONE case BETA ${b22b}→${b22c}`);
 
       // ---- 23. Phone remote: status file written, phone message and approval taken in ----
+      try { require('fs').rmSync('/tmp/fakedrive/My Drive/Journey Relay/_remote', { recursive: true, force: true }); } catch {}
       await js('settings.remote = true; window.api.saveSettings(settings); pushStatus(); true');
       await sleep(3500);
       const rd = '/tmp/fakedrive/My Drive/Journey Relay/_remote';

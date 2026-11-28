@@ -182,6 +182,7 @@ function saveSettings(s) {
 let firstWindow = true;
 function createWindow(fresh = false) {
   const win = new BrowserWindow({
+    icon: path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     width: 1600,
     height: 1000,
     title: 'Journey Relay',

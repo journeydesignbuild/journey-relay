@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="Relay">
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon-180.png">
-<link rel="icon" href="icon-180.png">
+<link rel="icon" href="favicon.png">
 <title>Journey Relay remote</title>
 <style>
 :root { --bg:#0F1115; --panel:#15181D; --line:#262A31; --line2:#2E333B; --text:#E6E8EB; --muted:#8E949E; --orange:#F08A3C; --green:#5CC97A; --ai0:#8CC8FF; --ai1:#D97757; }
@@ -22,7 +22,7 @@ button { cursor: pointer; }
 #app { height: 100%; }
 #signin { justify-content: space-between; padding: calc(60px + env(safe-area-inset-top)) 28px calc(36px + env(safe-area-inset-bottom)); }
 .brand { display: flex; flex-direction: column; align-items: center; gap: 14px; margin-top: 60px; text-align: center; }
-.logo { width: 64px; height: 64px; border-radius: 16px; background: var(--orange); display: flex; align-items: center; justify-content: center; }
+.logo { width: 64px; height: 64px; border-radius: 16px; background: #121417; border: 1px solid #2A2E35; display: flex; align-items: center; justify-content: center; }
 .brand h1 { margin: 0; font-size: 28px; }
 .brand p { margin: 0; color: #9AA1AB; }
 .gbtn { height: 52px; border-radius: 12px; border: none; background: #fff; color: #1F2328; font-weight: 600; font-size: 16px; width: 100%; }
@@ -108,7 +108,7 @@ form.say button { height: 44px; padding: 0 16px; border-radius: 12px; border: no
 
   <section id="signin" class="screen hidden">
     <div class="brand">
-      <div class="logo"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#1A1205" stroke-width="2.2" aria-hidden="true"><path d="M4 7h12l-3-3"></path><path d="M20 17H8l3 3"></path></svg></div>
+      <div class="logo"><img src="mark.svg" alt="" style="height:40px"></div>
       <h1>Journey Relay</h1>
       <p>Keep your relays going from anywhere. Your PC does the work; this is the remote.</p>
     </div>

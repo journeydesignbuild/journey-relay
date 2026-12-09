@@ -1472,14 +1472,15 @@ function retryBlock(e, g, what) {
 }
 // Exactly one send press (button, taught button, or Enter), only in the original chat
 async function pressOnce(p, dest, wantText) {
+  if (wantText == null) throw new Error(`I won't press send in ${p.label} without checking what's in its box.`); // no unchecked presses
   if (destState(p.i, dest) !== 'same' || R.private[p.i]) throw new DestChanged(p.i, true, true);
   const a = adapterFor(p);
   const msgSel = [a.reply, a.user].filter(Boolean).join(', ');
   // With wantText, the box is checked and the button pressed in one page action
-  const click = async (sel) => { if (wantText == null) return run(p, pgClickSend, sel); const c = await run(p, pgSendIfExact, a.input, sel, wantText, [], msgSel, false); if (c === 'mismatch') throw new PartialPaste(p.i); return c; };
+  const click = async (sel) => { const c = await run(p, pgSendIfExact, a.input, sel, wantText, [], msgSel, false); if (c === 'mismatch') throw new PartialPaste(p.i); return c; };
   if (a.send && await click(a.send)) return true;
   if (a.taughtSend && a.taughtSend !== a.send && await click(a.taughtSend)) return true;
-  if (wantText != null && (await run(p, pgSendIfExact, a.input, '', wantText, [], msgSel, true)) !== 'ok') throw new PartialPaste(p.i);
+  if ((await run(p, pgSendIfExact, a.input, '', wantText, [], msgSel, true)) !== 'ok') throw new PartialPaste(p.i);
   return !!(await run(p, pgKeyEnter, a.input));
 }
 async function markSubmitted(e) {
@@ -2343,7 +2344,7 @@ async function runDoctor(auto = false) {
     // 5. Delivery
     if (fl && (fl.state === 'queued' || fl.state === 'uncertain')) {
       let stuck = false; try { const c = await run(panes[fl.to], pgComposer, adapterFor(panes[fl.to]).input, ''); stuck = c && (c.chips || c.text); } catch {}
-      add('problem', 'Message delivery', stuck ? `${label(fl.from)} RESPONSE ${fl.num || '?'} is sitting unsent in ${aiShort(fl.to)}'s box.` : `Not sure ${label(fl.from)} RESPONSE ${fl.num || '?'} reached ${aiShort(fl.to)}.`, '', stuck ? [['Press send', () => pressOnce(panes[fl.to], fl.destId, fl.fileCount ? null : boxCanon(fl.out)).catch((err) => note(err.message, true))]] : [['It arrived', () => runTool('resolve_delivery', { action: 'mark_arrived' })], ['Resend', () => runTool('resolve_delivery', { action: 'resend' })]]);
+      add('problem', 'Message delivery', stuck ? `${label(fl.from)} RESPONSE ${fl.num || '?'} is sitting unsent in ${aiShort(fl.to)}'s box.` : `Not sure ${label(fl.from)} RESPONSE ${fl.num || '?'} reached ${aiShort(fl.to)}.`, '', stuck && !fl.fileCount ? [['Press send', () => pressOnce(panes[fl.to], fl.destId, boxCanon(fl.out)).catch((err) => note(err.message, true))]] : [['It arrived', () => runTool('resolve_delivery', { action: 'mark_arrived' })], ['Resend', () => runTool('resolve_delivery', { action: 'resend' })]]);
     } else add('ok', 'Message delivery', fl ? `${fl.num || 'last message'} reached ${aiShort(fl.to)} ${fmtTime(fl.awaitingAt || fl.queuedAt)}` : 'nothing in flight');
     // 6. Reply format
     if (fl && fl.state === 'awaiting' && !working[fl.to]) {

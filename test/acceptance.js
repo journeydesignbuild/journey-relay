@@ -853,6 +853,23 @@ module.exports = (win, app) => {
       await js(`settings.adapters['localhost:8001'].send = settings.adapters['localhost:8001'].send0; true`);
       check('68. Non-button Send that submits: one press, confirmed, no backup presses', ok68 && pr68 === 1 && a68b === a68 + 1, JSON.stringify({ ok68, presses: pr68, received: a68b - a68 }));
 
+      // ---- 69. Recovery never presses Send unchecked: no Doctor "Press send" for a file delivery; pressOnce refuses without the expected text ----
+      await reset();
+      await js('setRelay(false); true');
+      await site(0, `box.value = 'Justin replaced the draft while troubleshooting'; window.presses = 0; true`);
+      const r69 = await js(`(async () => {
+        const e = { id: 't69', from: 1, to: 0, conv: 'c', dest: 'd', destId: destOf(0), hash: 'h69', num: '069', state: 'uncertain', capturedAt: nowIso(), queuedAt: nowIso(), attempts: 1, answers: 0, base: { count: 0, id: '', hash: '', userCount: 0, userLast: '' }, headHash: 'zz', out: 'Original file delivery text', fileCount: 1, fileNames: ['plan69.txt'], files: [] };
+        R.ledger.push(e); R.inflight = e.id;
+        const d = await runDoctor();
+        const labels = (d.findings || d.F || []).flatMap((f) => (f.fixes || []).map((x) => x.label));
+        const unchecked = await pressOnce(panes[0], e.destId, null).then(() => 'pressed', () => 'refused');
+        await setState(e, 'cancelled'); R.inflight = null;
+        return { labels, unchecked };
+      })()`);
+      const pr69 = await site(0, 'window.presses'); const box69 = await site(0, 'box.value');
+      await site(0, `box.value = ''; true`);
+      check('69. Recovery can\'t press Send on a changed draft: no Press send for file deliveries, unchecked press refused', !r69.labels.includes('Press send') && r69.unchecked === 'refused' && pr69 === 0 && box69 === 'Justin replaced the draft while troubleshooting', JSON.stringify({ ...r69, presses: pr69 }));
+
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);
       console.log('Ledger states: ' + states);

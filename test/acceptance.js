@@ -707,6 +707,55 @@ module.exports = (win, app) => {
       await site(0, 'cfg.truncate = 0; true');
       check('54. Partial long insertion: box cleared, no press, full message kept', blk54 && pr54 === 0 && !box54 && a54b === a54 && /"state":"captured"/.test(e54) && JSON.parse(e54).len > 800, JSON.stringify({ blk54, presses: pr54, box54: box54.slice(0, 20), e54 }));
 
+      // ---- 55. During the wait, the box gets a draft that starts like our message but ends differently: left alone ----
+      await reset();
+      await site(1, 'cfg.deadClicks = 1; window.presses = 0; true');
+      await site(0, `post(protocol('551', 'Same prefix draft test with enough words to have a long first part before the ending'))`);
+      const unc55 = await waitFor(`!!inflight() && inflight().aiNum === '551' && inflight().state === 'uncertain'`, 60000);
+      await site(1, `box.value = box.value.slice(0, 200) + ' ... and Justin rewrote the rest himself.'; true`);
+      const draft55 = await site(1, 'box.value');
+      const blk55 = await waitFor(`/input box changed/.test(R.blocker)`, 40000);
+      const pr55 = await site(1, 'window.presses'); const box55 = await site(1, 'box.value');
+      await site(1, `box.value = ''; true`);
+      check('55. Draft with the same opening as our message: not pressed, not touched', unc55 && blk55 && pr55 === 1 && box55 === draft55, JSON.stringify({ unc55, blk55, presses: pr55, same: box55 === draft55 }));
+
+      // ---- 56. An attachment in the box that the app can't identify as its own: Justin is asked, nothing pressed ----
+      await reset();
+      await site(1, 'cfg.swallow = true; window.presses = 0; true');
+      await site(0, `post(protocol('561', 'Unrelated chip test'))`);
+      const unc56 = await waitFor(`!!inflight() && inflight().aiNum === '561' && inflight().state === 'uncertain'`, 60000);
+      await site(1, `cfg.swallow = false; const c = document.createElement('div'); c.setAttribute('data-testid', 'attachment-chip'); c.className = 'justin-chip'; c.textContent = 'site-photo.jpg'; box.after(c); true`);
+      const blk56 = await waitFor(`/can't tell whether the attachment in the box is ours/.test(R.blocker)`, 40000);
+      const pr56 = await site(1, 'window.presses'); const chip56 = await site(1, `!!document.querySelector('.justin-chip')`);
+      await site(1, `document.querySelectorAll('.justin-chip').forEach((c) => c.remove()); true`);
+      check('56. Unidentified chip in the box: no press, chip untouched, Justin asked', unc56 && blk56 && pr56 === 1 && chip56, JSON.stringify({ unc56, blk56, presses: pr56, chip56 }));
+
+      // ---- 57. A clause goes missing from the middle of the pasted message: never sent, box not touched ----
+      await reset();
+      const a57 = await recv(0);
+      await site(0, `cfg.dropMiddle = true; window.presses = 0; true`);
+      await site(1, `post(protocol('571', 'Middle clause test. ' + 'Every clause in this message matters, including the one in the middle. '.repeat(8)))`);
+      const blk57 = await waitFor(`/only took part/.test(R.blocker)`, 60000);
+      const pr57 = await site(0, 'window.presses'); const box57 = await site(0, 'box.value'); const a57b = await recv(0);
+      const st57 = await js(`(R.ledger.find(e => e.from === 1 && e.aiNum === '571') || {}).state`);
+      await site(0, `box.value = ''; true`);
+      check('57. Missing middle clause: no press, box left as it was, full message kept', blk57 && pr57 === 0 && !!box57 && a57b === a57 && st57 === 'captured', JSON.stringify({ blk57, presses: pr57, boxLen: box57.length, st57 }));
+
+      // ---- 58. The text arrives but the attachment doesn't: not confirmed ----
+      await reset();
+      await site(1, 'cfg.dropFiles = true; true');
+      await site(0, `post(protocol('581', 'See the attached plan.\\nFILE START: plan581.txt\\nhello from the plan\\nFILE END'))`);
+      const blk58 = await waitFor(`/can't see its attachment/.test(R.blocker)`, 90000);
+      const st58 = await js(`(R.ledger.find(e => e.from === 0 && e.aiNum === '581') || {}).state`);
+      await site(1, 'cfg.dropFiles = false; true');
+      check('58. Matching text but missing attachment: not confirmed, Justin asked', blk58 && st58 === 'uncertain', JSON.stringify({ blk58, st58 }));
+
+      // ---- 59. Same file send with the attachment shown: confirmed without asking ----
+      await reset();
+      await site(0, `post(protocol('591', 'See the attached plan.\\nFILE START: plan591.txt\\nhello from the plan\\nFILE END'))`);
+      const ok59 = await waitFor(`(R.ledger.find(e => e.from === 0 && e.aiNum === '591') || {}).state === 'awaiting'`, 90000);
+      check('59. File send with its attachment shown on the sent message: confirmed', ok59 && !(await js('R.blocker')), JSON.stringify({ ok59 }));
+
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);
       console.log('Ledger states: ' + states);

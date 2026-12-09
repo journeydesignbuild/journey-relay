@@ -660,13 +660,15 @@ async function pressEnter(wv) {
   await wv.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
 }
 class PartialPaste extends Error { constructor(i) { super(`${label(i)}'s input box only took part of the message, so nothing was sent.`); } }
-// The whole message is in the box? (letters and digits only, so editor formatting doesn't matter)
-function boxHasAll(box, text) {
-  const al = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
-  const A = al(box), B = al(text);
-  if (!B) return true;
-  return A.length >= B.length * 0.97 && A.includes(B.slice(0, 40)) && A.includes(B.slice(-40));
+// Text as the input box shows it, allowing only known editor changes: line endings and blank lines, non-breaking
+// spaces, runs of spaces, and list markers an editor may turn into bullets. Every other character must match.
+function boxCanon(t) {
+  return String(t || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ')
+    .split('\n').map((l) => l.replace(/^[ \t]*(?:[-*•]|\d+[.)])[ \t]+/, '').trim()).filter(Boolean).join('\n')
+    .replace(/[ \t]+/g, ' ');
 }
+const boxHasAll = (box, text) => boxCanon(box) === boxCanon(text); // the whole message, exactly
+const boxIsOurPart = (box, text) => { const b = boxCanon(box); return !!b && boxCanon(text).startsWith(b); }; // a cut-off copy of ours
 async function typeAndSend(p, text, sendTries = 5, dest = '', single = false) {
   const a = adapterFor(p);
   if (!a || !a.input) throw new Error(`${p.label} isn't set up for this site. Click Teach.`);
@@ -690,9 +692,11 @@ async function typeAndSend(p, text, sendTries = 5, dest = '', single = false) {
     if (!(c0 && c0.chips) && !boxHasAll(await run(p, pgInputText, a.input), text)) {
       await sleep(900); // big pastes can take a moment to render
       const c1b = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
-      if (!(c1b && c1b.chips) && !boxHasAll(await run(p, pgInputText, a.input), text)) {
+      const now = await run(p, pgInputText, a.input);
+      if (!(c1b && c1b.chips) && !boxHasAll(now, text)) {
         sameChat(true);
-        try { await run(p, pgFocusInput, a.input, true); } catch {} // our own partial text, in our own chat: remove it
+        // Clear it only when what's there is a cut-off copy of our own message; anything else is left exactly as it is
+        if (boxIsOurPart(now, text)) { try { await run(p, pgFocusInput, a.input, true); } catch {} }
         throw new PartialPaste(p.i);
       }
     }
@@ -1104,15 +1108,21 @@ function replyOrigin(i, r) {
   if (settings.chipProof && R.chipped[i] && r.userChip) return 'ours'; // our long message shows as an attachment
   return 'other';
 }
+// Every file we attached shows on the sent message itself?
+function filesSeen(e, r) {
+  if (!e.fileCount) return true;
+  const files = String((r && r.userFiles) || '').toLowerCase();
+  return !!files && (e.fileNames || []).every((n) => n && files.includes(String(n).toLowerCase()));
+}
 // What the destination's own "sent" messages say about a delivery: 'match' (our message is there), 'other' (a NEW
 // message is there that isn't ours, e.g. Justin typed something), or 'none' (no new sent message / site can't show them).
 function userEvidence(e, r) {
   if (!r || r.userCount < 0) return 'none';
   const changed = r.userCount > e.base.userCount || (e.base.userLast !== undefined && !!r.userLast && r.userLast !== e.base.userLast);
   if (!changed) return 'none';
-  if (headMatches(e, r)) return 'match';
+  if (headMatches(e, r)) return filesSeen(e, r) ? 'match' : 'nofiles'; // our text arrived; the attachments must too
   const ul = norm(r.userLast || '');
-  if (ul && (hashText(ul.slice(0, 120)) === e.headHash || norm(e.out || '').startsWith(ul.slice(0, 60)))) return 'match';
+  if (ul && (hashText(ul.slice(0, 120)) === e.headHash || norm(e.out || '').startsWith(ul.slice(0, 60)))) return filesSeen(e, r) ? 'match' : 'nofiles';
   // Files and long pastes show as chips, not text: only count them when the chip is ours (our file name, or the
   // site's pasted-text label right after we made one). A plain "Thanks" never counts.
   const low = ul.toLowerCase();
@@ -1402,14 +1412,17 @@ async function retryOnce(e, kind) {
   if (ev === 'match') { await markSubmitted(e); note(`Checked ${label(e.to)} again: the message had arrived. Not resending.`); return; }
   if (ev !== 'none' || rd.r.busy) { block(retryBlock(e, 'other', what)); return; }
   const comp = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', ')) || { text: '', chips: 0 };
-  const boxText = norm(comp.text || '');
-  const boxOk = kind === 'chip' ? !!comp.chips
-    : kind === 'text' ? !!boxText && !comp.chips && norm(e.out).startsWith(boxText.slice(0, 40))
-    : !boxText && !comp.chips;
+  const full = await run(p, pgInputText, a.input);
+  if (kind === 'chip') { block(retryBlock(e, 'chip', what)); return; } // can't tell a chip is ours: Justin decides before anything is pressed
+  const boxOk = kind === 'text' ? !comp.chips && boxHasAll(full, e.out) // exactly our whole message, nothing else
+    : !norm(full || '') && !comp.chips;
   if (!boxOk) { block(retryBlock(e, 'box', what)); return; } // Justin's draft, or the box changed: never touch it
   try {
     if (kind === 'resend') { note(`Checked ${label(e.to)}: ${label(e.from)} RESPONSE ${e.num || '?'} isn't there. Sending it once more.`); R.chipped[e.to] = false; await typeAndSend(p, e.out, 1, e.destId, true); if (R.chipped[e.to]) e.chipped = true; }
-    else await pressOnce(p, e.destId);
+    else { // text still in the box: check it once more right before the press
+      if (!boxHasAll(await run(p, pgInputText, a.input), e.out)) { block(retryBlock(e, 'box', what)); return; }
+      await pressOnce(p, e.destId);
+    }
   } catch (err) {
     if (err instanceof DestChanged) { await destinationMoved(e, true, true); return; }
     if (err instanceof PartialPaste) { block(`${label(e.to)} only took part of ${label(e.from)} RESPONSE ${e.num || '?'}, so nothing was sent on the retry. Look at ${label(e.to)}, then tell the moderator "resend".`); return; }
@@ -1422,7 +1435,7 @@ async function retryOnce(e, kind) {
 }
 function retryBlock(e, g, what) {
   if (g === 'after') return `${label(e.from)} RESPONSE ${e.num || '?'} still isn't confirmed in ${label(e.to)} after the one automatic retry. Look at ${label(e.to)}: tell the moderator "it arrived" or "resend".`;
-  const why = { unreadable: "I can't read its sent messages to check", moved: 'the chat changed', other: 'something new appeared there', used: 'the one automatic retry was already used', save: "the retry couldn't be saved to Google Drive first", box: 'the input box changed (it may hold your own draft), so I left it alone' }[g] || g;
+  const why = { unreadable: "I can't read its sent messages to check", moved: 'the chat changed', other: 'something new appeared there', used: 'the one automatic retry was already used', save: "the retry couldn't be saved to Google Drive first", box: 'the input box changed (it may hold your own draft), so I left it alone', chip: "I can't tell whether the attachment in the box is ours, so I didn't press send" }[g] || g;
   return `${label(e.from)} RESPONSE ${e.num || '?'} ${what} in ${label(e.to)}, and I didn't retry because ${why}. Look at ${label(e.to)}: tell the moderator "it arrived" or "resend".`;
 }
 // Exactly one send press (button, taught button, or Enter), only in the original chat
@@ -1473,6 +1486,10 @@ async function reconcile(e, r) {
   // The destination's sent messages come first: an unrelated new message (Justin typing there) must not count as ours,
   // even though the AI is now busy answering it
   const ev = e.out ? userEvidence(e, r) : 'none';
+  if (ev === 'nofiles') {
+    block(`${label(e.from)} RESPONSE ${e.num || '?'} arrived in ${label(e.to)}, but I can't see its attachment${e.fileCount > 1 ? 's' : ''} (${(e.fileNames || []).join(', ')}) on it. Look at ${label(e.to)}: tell the moderator "it arrived" if they're there, or attach them yourself.`);
+    return;
+  }
   if (ev === 'other' || ev === 'unreadable') {
     block(`${label(e.to)} shows a new message I can't match to ${label(e.from)} RESPONSE ${e.num || '?'}. Look at ${label(e.to)} and tell the moderator "it arrived" or "resend".`);
     return;
@@ -1489,7 +1506,7 @@ async function reconcile(e, r) {
   if (Date.now() - new Date(e.queuedAt).getTime() < 15000) { setPhase(`Checking whether ${label(e.to)} received it…`); return; }
   // Not there. If the text is still sitting in the box, it was never submitted: press send.
   const left = norm(await run(p, pgInputText, a.input));
-  if (left && e.out && norm(e.out).startsWith(left.slice(0, 40))) { await retryOnce(e, 'text'); return; }
+  if (left) { if (e.out && boxHasAll(await run(p, pgInputText, a.input), e.out)) await retryOnce(e, 'text'); else block(retryBlock(e, 'box', 'may not have been sent')); return; }
   if (r.userCount < 0) { block(`delivery to ${label(e.to)} is uncertain and this site doesn't let me confirm it. Look at ${label(e.to)}: if ${label(e.from)} RESPONSE ${e.num || '?'} is there, tell the moderator "it arrived"; if not, "resend".`); return; }
   if (!e.out) { block(`delivery of ${label(e.from)} RESPONSE ${e.num || '?'} to ${label(e.to)} didn't go through, and its text wasn't kept after the restart. Ask the moderator to send ${label(e.from)}'s latest reply again.`); return; }
   if (e.fileCount) { block(`${label(e.from)} RESPONSE ${e.num || '?'} (with files) doesn't show in ${label(e.to)}. Look at ${label(e.to)}: tell the moderator "it arrived" or "resend".`); return; }

@@ -28,8 +28,10 @@ const trim = () => { if (!cfg.window) return; for (const sel of ['.bot', '.user'
 window.received = []; window.files = [];
 let n = 0, seq = 0;
 const box = document.getElementById('box'), thread = document.getElementById('thread'), stop = document.getElementById('stop');
-document.getElementById('up').addEventListener('change', async (e) => { for (const f of e.target.files) window.files.push({ name: f.name, text: await f.text() }); });
-function addUser(t) { const u = document.createElement('div'); u.className = 'msg user'; u.textContent = t; thread.appendChild(u); trim(); }
+let pendingFiles = [];
+document.getElementById('up').addEventListener('change', async (e) => { for (const f of e.target.files) { window.files.push({ name: f.name, text: await f.text() }); pendingFiles.push(f.name); } });
+// A sent message shows its attachments as file chips (like ChatGPT / Claude)
+function addUser(t, names = []) { const u = document.createElement('div'); u.className = 'msg user'; const tx = document.createElement('div'); tx.textContent = t; u.appendChild(tx); for (const nm of names) { const f = document.createElement('div'); f.setAttribute('data-testid', 'file-attachment'); f.textContent = nm; u.appendChild(f); } thread.appendChild(u); trim(); }
 window.presses = 0;
 function send() {
   window.presses++;
@@ -42,8 +44,9 @@ function send() {
   if (cfg.chipLinger) { const c = document.createElement('div'); c.setAttribute('data-testid', 'attachment-chip'); c.textContent = 'Pasted text · uploading'; box.after(c); setTimeout(() => c.remove(), cfg.chipLinger); cfg.chipLinger = 0; } // the site keeps showing the chip while it processes
   if (!t.trim()) return;
   window.received.push(t);
-  if (cfg.lag) setTimeout(() => { box.value = ''; addUser(t); }, cfg.lag);
-  else { box.value = ''; addUser(t); }
+  const names = cfg.dropFiles ? [] : pendingFiles; pendingFiles = []; // dropFiles: the text goes, the attachment doesn't
+  if (cfg.lag) setTimeout(() => { box.value = ''; addUser(t, names); }, cfg.lag);
+  else { box.value = ''; addUser(t, names); }
   if (cfg.auto) setTimeout(() => reply(t), 600 + cfg.lag);
 }
 window.protocol = (num, body, opts = {}) =>
@@ -80,6 +83,7 @@ setInterval(() => document.querySelectorAll('.bot .foot').forEach((f) => { f.tex
 document.getElementById('send').onclick = send;
 box.addEventListener('input', () => {
   if (cfg.truncate && box.value.length > cfg.truncate) box.value = box.value.slice(0, cfg.truncate); // the box only takes part of a long message
+  if (cfg.dropMiddle && box.value.length > 300) { box.value = box.value.slice(0, 100) + box.value.slice(160); cfg.dropMiddle = false; } // a clause goes missing in the middle
   if (cfg.navOnPaste && box.value) { history.pushState({}, '', cfg.navOnPaste); cfg.navOnPaste = null; if (cfg.navDraft != null) box.value = cfg.navDraft; return; } // Justin opens another chat mid-delivery (its box holds his own draft)
   if (cfg.chipOver && box.value.length > cfg.chipOver) makeChip(box.value);
 });

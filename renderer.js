@@ -371,7 +371,7 @@ function pgSendIfExact(inSel, sendSel, want, wantNames, msgSel, noClick) {
   const raw = boxText(el);
   const canon = String(raw || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').split('\n')
     .map((l) => l.replace(/[ \t]+$/, '').replace(/^[ \t]*[-*•][ \t]+/, '• ').replace(/^[ \t]*(\d+)[.)][ \t]+/, '$1. ').replace(/(\S)[ \t]{2,}/g, '$1 ').replace(/(\S)\t/g, '$1 '))
-    .join('\n').replace(/\n{2,}/g, '\n').replace(/^\n+|\n+$/g, '');
+    .join('\n').replace(/\s+/g, ' ').trim(); // spaces and line breaks count the same (editors re-wrap text, e.g. before a link)
   const MSG = '[data-message-author-role], [data-message-id], [data-testid="user-message"], [data-testid*="conversation-turn"], .font-claude-message, .font-claude-response, .user, .bot' + (msgSel ? ', ' + msgSel : '');
   const hasMsg = (n) => { try { return !!n.querySelector(MSG); } catch (e) { return !!n.querySelector('[data-message-author-role], .user, .bot'); } };
   let region = el;
@@ -752,7 +752,7 @@ function boxCanon(t) {
   // spaces/tabs INSIDE a line (tables pasted as tabs). Numbers, indentation of other lines and all characters still count.
   return String(t || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').split('\n')
     .map((l) => l.replace(/[ \t]+$/, '').replace(/^[ \t]*[-*•][ \t]+/, '• ').replace(/^[ \t]*(\d+)[.)][ \t]+/, '$1. ').replace(/(\S)[ \t]{2,}/g, '$1 ').replace(/(\S)\t/g, '$1 '))
-    .join('\n').replace(/\n{2,}/g, '\n').replace(/^\n+|\n+$/g, '');
+    .join('\n').replace(/\s+/g, ' ').trim(); // spaces and line breaks count the same (editors re-wrap text, e.g. before a link)
 }
 const boxHasAll = (box, text) => boxCanon(box) === boxCanon(text); // the whole message, exactly
 async function typeAndSend(p, text, sendTries = 5, dest = '', single = false, fileNames = []) {
@@ -1157,6 +1157,9 @@ const headMatches = (e, r) => {
 function answersDelivery(fl, r) {
   if (!r || r.userCount < 0) return false; // can't see what this reply answers: the delivery stays open
   if (headMatches(fl, r)) return true;
+  // The reply itself names this delivery ("RESPONDING TO CLAUDE 001"): that is the relay's own pairing line
+  const pt = parseTurn(r.text || '');
+  if (pt && pt.respondingTo && fl.num && pt.respondingTo.name === aiName(fl.from).toUpperCase() && +pt.respondingTo.num === +fl.num) return true;
   if (fl.nudgeHead && norm(r.userLast || '').startsWith(fl.nudgeHead.slice(0, 40))) return true; // our re-ask for this same delivery
   if (settings.chipProof && fl.chipped && r.userChip) return true;
   return false;

@@ -882,6 +882,22 @@ module.exports = (win, app) => {
       await site(0, `document.getElementById('rich').remove(); true`);
       check('70. Rich-editor lists: same numbers and bullets match (renderer and page), renumbered list does not', r70.match && !r70.renumbered && r70.inPage === 'ok', JSON.stringify(r70));
 
+      // ---- 71. Editor moved a link onto its own line (space became a line break): still the same message; a dropped word is not ----
+      const r71 = await js(`(() => {
+        const msg = 'Use the Drive folder with your connector: https://drive.google.com/drive/folders/abc\\nNext line';
+        const box = 'Use the Drive folder with your connector:\\nhttps://drive.google.com/drive/folders/abc\\n\\nNext line';
+        return { wrapped: boxHasAll(box, msg), dropped: boxHasAll(box.replace('your ', ''), msg) };
+      })()`);
+      check('71. Space turned into a line break before a link still matches; a dropped word does not', r71.wrapped && !r71.dropped, JSON.stringify(r71));
+
+      // ---- 72. A reply whose RESPONDING TO line names the delivery is its answer, even if the sent text can't be matched ----
+      const r72 = await js(`(() => {
+        const fl = { from: 1, to: 0, num: '005', out: 'Some delivery text that the page shows differently' };
+        const mk = (n) => ({ userCount: 3, userLast: 'Text the page shows that does not match at all here', text: aiName(0) + ' RESPONSE 004 START\\nRESPONDING TO ' + aiName(1) + ' ' + n + '\\nHello' });
+        return { right: answersDelivery(fl, mk('005')), wrongNum: answersDelivery(fl, mk('004')), none: answersDelivery(fl, { userCount: 3, userLast: 'unrelated text typed by Justin here', text: 'plain reply' }) };
+      })()`);
+      check('72. RESPONDING TO the delivery pairs the reply; a different number or no line does not', r72.right && !r72.wrongNum && !r72.none, JSON.stringify(r72));
+
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);
       console.log('Ledger states: ' + states);

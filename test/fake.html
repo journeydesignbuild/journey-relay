@@ -79,6 +79,7 @@ window.reviseLast = (text) => { const bs = document.querySelectorAll('.bot'); bs
 setInterval(() => document.querySelectorAll('.bot .foot').forEach((f) => { f.textContent = '\n' + (27 + Math.floor((Date.now() - f.parentElement._born) / 1000)) + ' minutes ago'; }), 1000);
 document.getElementById('send').onclick = send;
 box.addEventListener('input', () => {
+  if (cfg.truncate && box.value.length > cfg.truncate) box.value = box.value.slice(0, cfg.truncate); // the box only takes part of a long message
   if (cfg.navOnPaste && box.value) { history.pushState({}, '', cfg.navOnPaste); cfg.navOnPaste = null; if (cfg.navDraft != null) box.value = cfg.navDraft; return; } // Justin opens another chat mid-delivery (its box holds his own draft)
   if (cfg.chipOver && box.value.length > cfg.chipOver) makeChip(box.value);
 });

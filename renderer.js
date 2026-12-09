@@ -142,17 +142,21 @@ function pgRead(sel, busySel, userSel) {
     if (busyIgnored.length < 3) busyIgnored.push(describe(el));
   }
   const idOf = (el) => { for (let n = el, d = 0; n && n.getAttribute && d < 4; n = n.parentElement, d++) { const v = n.getAttribute('data-message-id') || n.getAttribute('data-turn-id'); if (v) return v; } return ''; };
-  let userCount = -1, userLast = '', userChip = false;
+  let userCount = -1, userLast = '', userChip = false, userFiles = '';
   if (userSel) {
     try {
       const us = [...document.querySelectorAll(userSel)].filter(vis);
       userCount = us.length;
       const lu = us[us.length - 1];
       userLast = lu ? (lu.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300) : '';
-      try { userChip = !!(lu && lu.querySelector('[data-testid*="attachment" i], [data-testid*="file" i], [class*="attachment" i]')); } catch (e) {}
+      try {
+        const att = lu ? [...lu.querySelectorAll('[data-testid*="attachment" i], [data-testid*="file" i], [class*="attachment" i]')] : [];
+        userChip = att.length > 0;
+        userFiles = att.map((x) => x.innerText || x.getAttribute('title') || x.getAttribute('aria-label') || '').join(' | ').slice(0, 300);
+      } catch (e) {}
     } catch (e) {}
   }
-  return { count: els.length, text: last ? txt(last) : '', busy, busyWhy, busyIgnored, id: last ? idOf(last) : '', userCount, userLast, userChip };
+  return { count: els.length, text: last ? txt(last) : '', busy, busyWhy, busyIgnored, id: last ? idOf(last) : '', userCount, userLast, userChip, userFiles };
 }
 function pgFocusInput(sel, clear) {
   const vis = (e) => e.getClientRects().length > 0;
@@ -252,8 +256,13 @@ function pgPaste(sel, text) {
   }
   // Long text: insert it as typed text, so sites don't turn it into an attachment chip that can't be matched afterwards
   if (text.length > 2500) {
+    const al = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const want = al(text);
     try { document.execCommand('insertText', false, text); } catch (e) {}
-    if ((el.innerText || '').trim().length > Math.min(200, text.length / 2)) return { ok: true, how: 'insertText-long' };
+    const got = al(el.innerText);
+    if (got.length >= want.length * 0.97 && got.includes(want.slice(-40))) return { ok: true, how: 'insertText-long' };
+    // Only part went in: take it all back out, then try a normal paste below (the send step checks the box again)
+    try { el.focus(); document.execCommand('selectAll', false, null); document.execCommand('delete', false, null); } catch (e) {}
   }
   // Rich editors (ChatGPT, Claude, Gemini…) handle a paste event like a real Ctrl+V
   const dt = new DataTransfer();
@@ -650,7 +659,15 @@ async function pressEnter(wv) {
   await wv.sendInputEvent({ type: 'char', keyCode: '\r' });
   await wv.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
 }
-async function typeAndSend(p, text, sendTries = 5, dest = '') {
+class PartialPaste extends Error { constructor(i) { super(`${label(i)}'s input box only took part of the message, so nothing was sent.`); } }
+// The whole message is in the box? (letters and digits only, so editor formatting doesn't matter)
+function boxHasAll(box, text) {
+  const al = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const A = al(box), B = al(text);
+  if (!B) return true;
+  return A.length >= B.length * 0.97 && A.includes(B.slice(0, 40)) && A.includes(B.slice(-40));
+}
+async function typeAndSend(p, text, sendTries = 5, dest = '', single = false) {
   const a = adapterFor(p);
   if (!a || !a.input) throw new Error(`${p.label} isn't set up for this site. Click Teach.`);
   // A delivery is aimed at one conversation: if the pane is now showing a different chat, stop before touching it
@@ -667,6 +684,19 @@ async function typeAndSend(p, text, sendTries = 5, dest = '') {
   if (!r.ok) throw new Error(`${p.label}: couldn't paste into the input box`);
   await sleep(600);
   sameChat(true);
+  // Never press send on a partial message: if the box didn't take all of it (and didn't turn it into an attachment), clear it and stop
+  {
+    const c0 = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
+    if (!(c0 && c0.chips) && !boxHasAll(await run(p, pgInputText, a.input), text)) {
+      await sleep(900); // big pastes can take a moment to render
+      const c1b = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
+      if (!(c1b && c1b.chips) && !boxHasAll(await run(p, pgInputText, a.input), text)) {
+        sameChat(true);
+        try { await run(p, pgFocusInput, a.input, true); } catch {} // our own partial text, in our own chat: remove it
+        throw new PartialPaste(p.i);
+      }
+    }
+  }
   let clicked = false;
   const comp = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
   if (comp && comp.chips) { R.chipped[p.i] = true; sendTries = Math.max(sendTries, 40); setPhase(`${p.label} turned the long text into an attachment; waiting for it to load before sending`); }
@@ -679,7 +709,7 @@ async function typeAndSend(p, text, sendTries = 5, dest = '') {
   if (c1 && c1.chips) R.chipped[p.i] = true;
   // A chip left in the box after a real button press may be the send still processing: never press again here
   // (the delivery check decides, with at most one retry). Only a press on something that isn't a button gets backups.
-  if (clicked === 'other' && !(c1 && c1.chips) && destState(p.i, dest) === 'same') { await pushSend(p, text, r0 ? r0.userCount : -1, dest, true); }
+  if (!single && clicked === 'other' && !(c1 && c1.chips) && destState(p.i, dest) === 'same') { await pushSend(p, text, r0 ? r0.userCount : -1, dest, true); }
   else sameChat(true); // provisional (a new chat got its id): no more presses; the delivery check decides // a real button or Enter: trust it (reconcile checks later)
   if (document.hasFocus() && document.activeElement && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)) window.api.hostFocus(); // give typing back to you (only in the window you're using)
   return { clicked };
@@ -981,6 +1011,7 @@ async function saveNow() {
   if (!session) startNewSession();
   try {
     if (window.__jpFailSave) throw new Error('test: save disabled');
+    if (window.__jpSaveDelay) await sleep(window.__jpSaveDelay);
     const r = await window.api.saveSession(snapshot());
     if (r === false || (r && r.error)) throw new Error((r && r.error) || 'not saved');
     if (r && r.where === 'local' && !saveNow.warned) { saveNow.warned = true; note(`Couldn't save the session to Google Drive (${r.driveError || 'error'}), so it was saved on this computer instead.`, true); }
@@ -1053,7 +1084,7 @@ const headMatches = (e, r) => {
 // Is this reply the answer to that delivery? Its chat's latest sent message must be that delivery's own text.
 // (A site that can't show sent messages can't tell: the reply is taken as the answer, as before.)
 function answersDelivery(fl, r) {
-  if (!r || r.userCount < 0) return true;
+  if (!r || r.userCount < 0) return false; // can't see what this reply answers: the delivery stays open
   if (headMatches(fl, r)) return true;
   if (fl.nudgeHead && norm(r.userLast || '').startsWith(fl.nudgeHead.slice(0, 40))) return true; // our re-ask for this same delivery
   if (settings.chipProof && fl.chipped && r.userChip) return true;
@@ -1085,7 +1116,8 @@ function userEvidence(e, r) {
   // Files and long pastes show as chips, not text: only count them when the chip is ours (our file name, or the
   // site's pasted-text label right after we made one). A plain "Thanks" never counts.
   const low = ul.toLowerCase();
-  if ((e.fileNames || []).some((n) => n && low.includes(String(n).toLowerCase()))) return 'match';
+  const files = String(r.userFiles || '').toLowerCase(); // names shown on the sent attachments themselves, not the message text
+  if (files && (e.fileNames || []).length && e.fileNames.every((n) => n && files.includes(String(n).toLowerCase()))) return 'match';
   // Our own chip: only with an attachment element in the ONE new sent message, in the same chat. Off until a live check
   // confirms the signal on ChatGPT and Claude (settings.chipProof); until then an ambiguous chip stays uncertain.
   if (settings.chipProof && e.chipped && r.userChip && r.userCount === e.base.userCount + 1 && destState(e.to, e.destId) === 'same') return 'match';
@@ -1159,7 +1191,9 @@ async function onFinished(i, r) {
   // is not that answer: hold it and keep waiting. (Outside that, Relay mode means his direct typing is relayed;
   // the Private switch is how he keeps a conversation to himself.)
   if (fl && fl.to === i && fl.state === 'awaiting' && !answersDelivery(fl, r)) {
-    holdMessage(i, r.text, r.key, (parseTurn(r.text) || {}).num || '', `it answers a different message in ${label(i)} (typed directly or sent by the moderator), not ${label(fl.from)} ${fl.num || ''}`);
+    holdMessage(i, r.text, r.key, (parseTurn(r.text) || {}).num || '', r.userCount < 0
+      ? `${label(i)} can't show its sent messages, so I can't tell whether this answers ${label(fl.from)} ${fl.num || ''}. Teach its sent-message setting, or ask the moderator to send it`
+      : `it answers a different message in ${label(i)} (typed directly or sent by the moderator), not ${label(fl.from)} ${fl.num || ''}`);
     note(`${label(i)} replied to a different message than the one the relay is waiting on, so that reply is held and the wait goes on. Ask the moderator to send it if you want it relayed.`, true);
     return;
   }
@@ -1307,6 +1341,11 @@ async function submit(e) {
     if (movedFrom(e.to, e.destId) || R.private[e.to]) throw new DestChanged(e.to);
     await sendOnly(e.to, e.out, e.files || [], undefined, e.destId);
   } catch (err) {
+    if (err instanceof PartialPaste) {
+      e.attempts--; await setState(e, 'captured'); // nothing was pressed; the full message is kept
+      block(`${label(e.to)}'s input box only took part of ${label(e.from)} RESPONSE ${e.num || '?'}, so I cleared it and sent nothing. The full message is kept: tell the moderator "resend" to try again, or send it yourself.`);
+      return;
+    }
     if (!(err instanceof DestChanged)) throw err;
     await destinationMoved(e, err.pasted, err.maybeSent);
     return;
@@ -1345,20 +1384,45 @@ async function readDest(e) {
   let r = null; try { r = await readPane(e.to); } catch {}
   return r && destOf(e.to) === before ? { r, chat: before } : null;
 }
-// The single automatic retry (Justin's option B), checked against the original chat right before it happens
-async function retryGate(e) {
-  const rd = await readDest(e);
-  if (!rd || rd.r.error || rd.r.userCount < 0) return 'unreadable';
-  if (destState(e.to, e.destId) !== 'same' || R.private[e.to]) return 'moved';
-  if (userEvidence(e, rd.r) !== 'none' || rd.r.busy) return 'other';
-  if (e.attempts >= 2) return 'used';
+// The single automatic retry (Justin's option B). Order: reserve it on the record (saved, on Drive for a shared
+// session), THEN re-check the original chat, its sent list and the input box, and only then press exactly once.
+// kind: 'chip' (our attachment still in the box) · 'text' (our text still in the box) · 'resend' (box empty, type it again)
+async function retryOnce(e, kind) {
+  const p = panes[e.to]; const a = adapterFor(p);
+  const what = { chip: 'may still be sitting in its input box as an attachment', text: 'is still typed in its input box', resend: "doesn't show among its sent messages" }[kind];
+  if (e.attempts >= 2) { block(retryBlock(e, 'used', what)); return; }
   e.attempts++; e.retryAt = nowIso();
-  const saved = await saveNow(); // the retry is on record (on Drive, for a shared session) before the press
-  if (!saved || saved === 'local' || (saved === 'computer' && session && session.driveBacked)) { e.attempts--; return 'save'; }
-  return 'ok';
+  const saved = await saveNow();
+  if (!saved || saved === 'local' || (saved === 'computer' && session && session.driveBacked)) { e.attempts--; delete e.retryAt; block(retryBlock(e, 'save', what)); return; }
+  // Re-check now: the save may have taken a moment
+  const rd = await readDest(e);
+  if (!rd || rd.r.error || rd.r.userCount < 0) { block(retryBlock(e, 'unreadable', what)); return; }
+  if (destState(e.to, e.destId) !== 'same' || R.private[e.to]) { await destinationMoved(e, false, true); return; }
+  const ev = userEvidence(e, rd.r);
+  if (ev === 'match') { await markSubmitted(e); note(`Checked ${label(e.to)} again: the message had arrived. Not resending.`); return; }
+  if (ev !== 'none' || rd.r.busy) { block(retryBlock(e, 'other', what)); return; }
+  const comp = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', ')) || { text: '', chips: 0 };
+  const boxText = norm(comp.text || '');
+  const boxOk = kind === 'chip' ? !!comp.chips
+    : kind === 'text' ? !!boxText && !comp.chips && norm(e.out).startsWith(boxText.slice(0, 40))
+    : !boxText && !comp.chips;
+  if (!boxOk) { block(retryBlock(e, 'box', what)); return; } // Justin's draft, or the box changed: never touch it
+  try {
+    if (kind === 'resend') { note(`Checked ${label(e.to)}: ${label(e.from)} RESPONSE ${e.num || '?'} isn't there. Sending it once more.`); R.chipped[e.to] = false; await typeAndSend(p, e.out, 1, e.destId, true); if (R.chipped[e.to]) e.chipped = true; }
+    else await pressOnce(p, e.destId);
+  } catch (err) {
+    if (err instanceof DestChanged) { await destinationMoved(e, true, true); return; }
+    if (err instanceof PartialPaste) { block(`${label(e.to)} only took part of ${label(e.from)} RESPONSE ${e.num || '?'}, so nothing was sent on the retry. Look at ${label(e.to)}, then tell the moderator "resend".`); return; }
+    throw err;
+  }
+  const v = await verifySubmitted(e);
+  if (v === 'moved') { await destinationMoved(e, true, true); return; }
+  if (v === 'yes') { await markSubmitted(e); return; }
+  block(retryBlock(e, 'after', what));
 }
 function retryBlock(e, g, what) {
-  const why = { unreadable: "I can't read its sent messages to check", moved: 'the chat changed', other: 'something new appeared there', used: 'the one automatic retry was already used', save: "the retry couldn't be saved to Google Drive first" }[g] || g;
+  if (g === 'after') return `${label(e.from)} RESPONSE ${e.num || '?'} still isn't confirmed in ${label(e.to)} after the one automatic retry. Look at ${label(e.to)}: tell the moderator "it arrived" or "resend".`;
+  const why = { unreadable: "I can't read its sent messages to check", moved: 'the chat changed', other: 'something new appeared there', used: 'the one automatic retry was already used', save: "the retry couldn't be saved to Google Drive first", box: 'the input box changed (it may hold your own draft), so I left it alone' }[g] || g;
   return `${label(e.from)} RESPONSE ${e.num || '?'} ${what} in ${label(e.to)}, and I didn't retry because ${why}. Look at ${label(e.to)}: tell the moderator "it arrived" or "resend".`;
 }
 // Exactly one send press (button, taught button, or Enter), only in the original chat
@@ -1403,13 +1467,7 @@ async function reconcile(e, r) {
   const comp = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
   if (comp && comp.chips && !r.busy) {
     if (Date.now() - new Date(e.queuedAt).getTime() < 15000) { setPhase(`Checking whether ${label(e.to)} received it…`); return; }
-    const g = await retryGate(e);
-    if (g !== 'ok') { block(retryBlock(e, g, 'may still be sitting in its input box as an attachment')); return; }
-    try { await pressOnce(p, e.destId); } catch (err) { if (err instanceof DestChanged) { await destinationMoved(e, true, true); return; } throw err; }
-    const v = await verifySubmitted(e);
-    if (v === 'moved') { await destinationMoved(e, true, true); return; }
-    if (v === 'yes') { await markSubmitted(e); return; }
-    block(`${label(e.from)} RESPONSE ${e.num || '?'} is still sitting in ${label(e.to)}'s input box as an attachment after one retry. Press send in ${label(e.to)}, then tell the moderator "it arrived". Or remove it and say "resend".`);
+    await retryOnce(e, 'chip');
     return;
   }
   // The destination's sent messages come first: an unrelated new message (Justin typing there) must not count as ours,
@@ -1431,23 +1489,11 @@ async function reconcile(e, r) {
   if (Date.now() - new Date(e.queuedAt).getTime() < 15000) { setPhase(`Checking whether ${label(e.to)} received it…`); return; }
   // Not there. If the text is still sitting in the box, it was never submitted: press send.
   const left = norm(await run(p, pgInputText, a.input));
-  if (left && e.out && norm(e.out).startsWith(left.slice(0, 40))) {
-    const g = await retryGate(e);
-    if (g !== 'ok') { block(retryBlock(e, g, 'is still typed in its input box')); return; }
-    try { await pressOnce(p, e.destId); } catch (err) { if (err instanceof DestChanged) { await destinationMoved(e, true, true); return; } throw err; }
-    const v = await verifySubmitted(e);
-    if (v === 'moved') { await destinationMoved(e, true, true); return; }
-    if (v === 'yes') { await markSubmitted(e); return; }
-  }
+  if (left && e.out && norm(e.out).startsWith(left.slice(0, 40))) { await retryOnce(e, 'text'); return; }
   if (r.userCount < 0) { block(`delivery to ${label(e.to)} is uncertain and this site doesn't let me confirm it. Look at ${label(e.to)}: if ${label(e.from)} RESPONSE ${e.num || '?'} is there, tell the moderator "it arrived"; if not, "resend".`); return; }
   if (!e.out) { block(`delivery of ${label(e.from)} RESPONSE ${e.num || '?'} to ${label(e.to)} didn't go through, and its text wasn't kept after the restart. Ask the moderator to send ${label(e.from)}'s latest reply again.`); return; }
-  if (e.attempts >= 2) { block(`couldn't deliver ${label(e.from)} RESPONSE ${e.num || '?'} to ${label(e.to)} after ${e.attempts} tries. Check ${label(e.to)}.`); return; }
-  { // re-check the original chat and its sent list right before the one automatic resend
-    const rd = await readDest(e);
-    if (!rd || rd.r.userCount < 0 || destState(e.to, e.destId) !== 'same' || R.private[e.to] || userEvidence(e, rd.r) !== 'none') { block(retryBlock(e, !rd || rd.r.userCount < 0 ? 'unreadable' : 'other', "doesn't show among its sent messages")); return; }
-  }
-  note(`Checked ${label(e.to)}: ${label(e.from)} RESPONSE ${e.num || '?'} isn't there. Sending it once more.`);
-  await submit(e);
+  if (e.fileCount) { block(`${label(e.from)} RESPONSE ${e.num || '?'} (with files) doesn't show in ${label(e.to)}. Look at ${label(e.to)}: tell the moderator "it arrived" or "resend".`); return; }
+  await retryOnce(e, 'resend');
 }
 
 // Paste text (and attach files) into pane i and click send. Waits until that AI is idle first.

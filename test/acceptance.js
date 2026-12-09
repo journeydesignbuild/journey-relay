@@ -590,7 +590,7 @@ module.exports = (win, app) => {
       await site(0, `post(protocol('461', 'Save fails before retry test'))`);
       const unc46 = await waitFor(`!!inflight() && inflight().aiNum === '461' && inflight().state === 'uncertain'`, 60000);
       await js('window.__jpFailSave = true; true');
-      const blk46 = await waitFor(`/couldn't save/.test(R.blocker)`, 40000);
+      const blk46 = await waitFor(`/couldn't (save|be saved)/.test(R.blocker)`, 40000);
       await js('window.__jpFailSave = false; true');
       const pr46 = await site(1, 'window.presses');
       await site(1, 'cfg.swallow = false; true');
@@ -645,6 +645,67 @@ module.exports = (win, app) => {
       await sleep(1500);
       const b49b = await recv(1);
       check('49. Private chat: nudges and moderator messages are refused', r49.nudge === 'refused' && r49.mod === 'refused' && b49b === b49, JSON.stringify({ ...r49, sent: b49b - b49 }));
+
+      // ---- 50. Justin types his own draft into the box while the retry is being saved: the box is left alone, no press ----
+      await reset();
+      await site(1, 'cfg.deadClicks = 1; window.presses = 0; true');
+      await site(0, `post(protocol('501', 'Draft during retry save test'))`);
+      const unc50 = await waitFor(`!!inflight() && inflight().aiNum === '501' && inflight().state === 'uncertain'`, 60000);
+      await js('window.__jpSaveDelay = 5000; true');
+      const res50 = await waitFor(`!!inflight() && !!inflight().retryAt`, 40000);
+      await site(1, `box.value = 'Justin draft typed during the retry'; true`);
+      const blk50 = await waitFor(`/input box changed/.test(R.blocker)`, 30000);
+      await js('window.__jpSaveDelay = 0; true');
+      const pr50 = await site(1, 'window.presses'); const box50 = await site(1, 'box.value');
+      await site(1, `box.value = ''; true`);
+      check('50. Draft typed into the box during the retry save: left alone, no retry press', unc50 && res50 && blk50 && pr50 === 1 && box50 === 'Justin draft typed during the retry', JSON.stringify({ unc50, res50, blk50, presses: pr50, box50 }));
+
+      // ---- 51. The first send shows up while the retry is being saved: marked arrived, no second send ----
+      await reset();
+      const b51 = await recv(1);
+      await site(1, 'cfg.lag = 22000; window.presses = 0; true');
+      await site(0, `post(protocol('511', 'Late acknowledgment during retry save test'))`);
+      const unc51 = await waitFor(`!!inflight() && inflight().aiNum === '511' && inflight().state === 'uncertain'`, 60000);
+      await js('window.__jpSaveDelay = 10000; true');
+      const ok51 = await waitFor(`(R.ledger.find(e => e.from === 0 && e.aiNum === '511') || {}).state === 'awaiting'`, 60000);
+      await js('window.__jpSaveDelay = 0; true');
+      await site(1, 'cfg.lag = 0; true');
+      const pr51 = await site(1, 'window.presses'); const b51b = await recv(1);
+      check('51. First send appears during the retry save: confirmed, never sent twice', unc51 && ok51 && pr51 === 1 && b51b === b51 + 1, JSON.stringify({ unc51, ok51, presses: pr51, received: b51b - b51 }));
+
+      // ---- 52. Awaiting BETA's answer, but BETA's sent messages can't be read: its reply is held, the delivery stays open ----
+      await reset();
+      const a52 = await recv(0);
+      await site(0, `post(protocol('521', 'Please review item 521.'))`);
+      const aw52 = await waitFor(`!!inflight() && inflight().aiNum === '521' && inflight().state === 'awaiting'`, 40000);
+      await js(`settings.adapters['localhost:8002'].user = ''; true`);
+      await site(1, `post('Some reply BETA wrote.')`);
+      const held52 = await waitFor(`R.held.some(h => /can't show its sent messages/.test(h.why))`, 40000);
+      const still52 = await js(`!!inflight() && inflight().aiNum === '521' && inflight().state === 'awaiting'`);
+      await js(`settings.adapters['localhost:8002'].user = '.user'; true`);
+      const a52b = await recv(0);
+      check('52. Unknown-origin reply while awaiting: held, delivery stays open', aw52 && held52 && still52 && a52b === a52, JSON.stringify({ aw52, held52, still52, sent: a52b - a52 }));
+
+      // ---- 53. A file name merely mentioned in a new message doesn't confirm a file send ----
+      await reset();
+      await site(1, 'cfg.swallow = true; true');
+      await site(0, `post(protocol('531', 'See the attached notes.\\nFILE START: notes531.txt\\nhello from the file\\nFILE END'))`);
+      const unc53 = await waitFor(`!!inflight() && inflight().aiNum === '531' && inflight().state === 'uncertain'`, 90000);
+      await site(1, `cfg.swallow = false; addUser('Can you resend notes531.txt? I did not get it.'); true`);
+      const blk53 = await waitFor(`/can't match/.test(R.blocker)`, 40000);
+      const st53 = await js(`(R.ledger.find(e => e.from === 0 && e.aiNum === '531') || {}).state`);
+      check('53. File name mentioned in plain text is not proof of the file send', unc53 && blk53 && st53 === 'uncertain', JSON.stringify({ unc53, blk53, st53 }));
+
+      // ---- 54. The input box only takes part of a long message: cleared, nothing pressed, full message kept ----
+      await reset();
+      const a54 = await recv(0);
+      await site(0, `cfg.truncate = 300; window.presses = 0; true`);
+      await site(1, `post(protocol('541', 'Long message. ' + 'This sentence makes the message long enough to be cut off by the box. '.repeat(12)))`);
+      const blk54 = await waitFor(`/only took part/.test(R.blocker)`, 60000);
+      const e54 = await js(`JSON.stringify((({ state, out }) => ({ state, len: (out || '').length }))(R.ledger.find(e => e.from === 1 && e.aiNum === '541') || {}))`);
+      const pr54 = await site(0, 'window.presses'); const box54 = await site(0, 'box.value'); const a54b = await recv(0);
+      await site(0, 'cfg.truncate = 0; true');
+      check('54. Partial long insertion: box cleared, no press, full message kept', blk54 && pr54 === 0 && !box54 && a54b === a54 && /"state":"captured"/.test(e54) && JSON.parse(e54).len > 800, JSON.stringify({ blk54, presses: pr54, box54: box54.slice(0, 20), e54 }));
 
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);

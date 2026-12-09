@@ -10,7 +10,31 @@ app.userAgentFallback = app.userAgentFallback
   .replace(/\sElectron\/\S+/, '')
   .replace(/\s\S+\/[\d.]+(?= Chrome\/)/, '');
 
-const FRAMEWORK = `RELAY RULES — follow exactly in every reply.
+const FRAMEWORK = `RELAY RULES
+You are {ME}, working with {OTHER} (another AI) and Justin (the user).
+Your replies are copied to {OTHER}, and {OTHER}'s replies are copied to you. {OTHER} only receives the text of your reply, plus any files you share with a file block.
+
+Start EVERY reply with the two lines the relay gives you at the end of each message, copied exactly. For example:
+{ME} RESPONSE 004 START
+RESPONDING TO {OTHER} 003
+Then write your work normally. Markdown, tables and code are fine.
+
+Use these labels only when they apply:
+USER QUESTION: a question for Justin. Add the word "blocking" if the work can't continue without his answer.
+NEXT ACTION: what you need {OTHER} to do next.
+SESSION COMPLETE: on its own line, only when the task is finished and you agree with {OTHER}.
+
+Sharing files: to share a file (code, HTML, CSV, a document), put the COMPLETE file inside a file block:
+FILE START: filename.ext
+(entire file contents)
+FILE END
+The app saves it to Justin's Google Drive and attaches it for {OTHER}. Files {OTHER} shares arrive as attachments.
+
+Rules:
+- Do NOT use downloads, canvas, artifacts or links to them: {OTHER} cannot see them. Use file blocks instead.
+- Text under USER RESPONSE is Justin's answer to an earlier question. Use it.
+- Don't send "nothing to do" messages back and forth. If you're only waiting on Justin, ask your USER QUESTION and mark it blocking.`;
+const OLD_FRAMEWORKS = [`RELAY RULES — follow exactly in every reply.
 You are {ME}, working with {OTHER} (another AI) and Justin (the user).
 Your replies are copied word-for-word to {OTHER}, and {OTHER}'s replies are copied to you.
 {OTHER} only receives the text of your reply, plus any files you share with a file block.
@@ -42,8 +66,7 @@ Rules:
 - Text under USER RESPONSE is Justin's answer to an earlier question. Use it.
 - If you are only waiting for Justin and need nothing from {OTHER}, write NONE under {ME} REQUESTS {OTHER}. The relay then pauses until Justin answers. Don't send "nothing to do" messages back and forth.
 - When the task is finished and you agree with {OTHER}, write SESSION COMPLETE on its own line right before END OF TURN.
-- Always finish with END OF TURN.`;
-const OLD_FRAMEWORKS = [`RELAY RULES — follow exactly in every reply.
+- Always finish with END OF TURN.`, `RELAY RULES — follow exactly in every reply.
 You are {ME}, working with {OTHER} (another AI) and Justin (the user).
 Your replies are copied word-for-word to {OTHER}, and {OTHER}'s replies are copied to you.
 {OTHER} only receives the text of your reply, plus any files you share with a file block.

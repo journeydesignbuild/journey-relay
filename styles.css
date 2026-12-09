@@ -273,3 +273,5 @@ dialog h3 { margin: 0; }
 .drow.warn { background: #1F1B17; border: 1px solid #3A3028; } .drow.warn .dot { background: #F2CF7A; }
 .drow .dc { flex: 1; min-width: 0; } .drow .dtx { color: #C9CED6; }
 .drow.ok .dtx { color: #8E949E; }
+.pane-bar button.private { height: 24px; padding: 0 8px; font-size: 12px; }
+.pane-bar button.private.on { background: #F8761A; color: #121417; border-color: #F8761A; font-weight: 600; }

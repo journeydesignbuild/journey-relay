@@ -59,7 +59,11 @@ const R = {
   known: [[], []],         // canonical hashes already handled per pane
   held: [],                // messages captured but deliberately not sent
   blocker: '',             // why the relay paused itself
-  sideChat: [false, false] // the next reply in this pane answers a side message: don't forward it
+  sideChat: [false, false], // the next reply in this pane answers a moderator message (forwarded like any reply)
+  private: [false, false],  // Justin's Private switch: this chat's replies stay put and nothing is delivered into it
+  nums: [0, 0],             // the app's own message numbers, per AI
+  lastIn: [null, null],     // what each AI was last sent: { name, num } -> its next reply should say RESPONDING TO name num
+  remind: [false, false]    // last reply was missing/wrong its START or RESPONDING TO line: repeat the reminder
 };
 const stab = [null, null];
 
@@ -495,6 +499,7 @@ function buildPanes(startUrls) {
         <input class="url" aria-label="${label(i)} address" spellcheck="false" />
         <input class="ainame" aria-label="${label(i)} AI name" title="Name this AI uses in the relay markers" />
         <span class="site">…</span>
+        <button class="private mini" title="Private: what you type here stays here. Nothing from this chat is passed on, and nothing is delivered into it.">Relay</button>
         <button class="teach">Teach</button>
         <button class="test">Test</button>
       </div>
@@ -519,6 +524,10 @@ function buildPanes(startUrls) {
     });
     wv.addEventListener('unresponsive', () => recordNav(i, 'page stopped responding'));
     wv.addEventListener('responsive', () => recordNav(i, 'page responding again'));
+    const privBtn = $('.private', sec);
+    const showPriv = () => { privBtn.textContent = R.private[i] ? 'Private' : 'Relay'; privBtn.classList.toggle('on', !!R.private[i]); };
+    privBtn.onclick = () => { R.private[i] = !R.private[i]; showPriv(); note(R.private[i] ? `${label(i)} is Private: nothing from it is passed on and nothing is delivered into it until you switch it back to Relay.` : `${label(i)} is back in the relay.`); autosave(); };
+    p.showPriv = showPriv; showPriv();
     $('.back', sec).onclick = () => { if (wv.canGoBack()) wv.goBack(); };
     $('.fwd', sec).onclick = () => { if (wv.canGoForward()) wv.goForward(); };
     $('.reload', sec).onclick = () => wv.reload();
@@ -650,19 +659,24 @@ async function typeAndSend(p, text, sendTries = 5, dest = '') {
   if (comp && comp.chips) { R.chipped[p.i] = true; sendTries = Math.max(sendTries, 40); setPhase(`${p.label} turned the long text into an attachment; waiting for it to load before sending`); }
   if (a.send) for (let k = 0; k < sendTries && !clicked; k++) { sameChat(true); clicked = await run(p, pgClickSend, a.send); if (!clicked) await sleep(500); }
   if (clicked) pressed = true;
-  if (!clicked) { sameChat(true); p.wv.focus(); await run(p, pgFocusInput, a.input, false); pressed = true; await pressEnter(p.wv); }
+  if (!clicked) { sameChat(true); p.wv.focus(); await run(p, pgFocusInput, a.input, false); sameChat(true); pressed = true; await pressEnter(p.wv); }
   await sleep(1200);
   await sleep(lagGuard(p));
   const c1 = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
   if (c1 && c1.chips) R.chipped[p.i] = true;
-  if (clicked === 'other' || (c1 && c1.chips)) { sameChat(true); await pushSend(p, text, r0 ? r0.userCount : -1, dest, true); } // a real button or Enter: trust it (reconcile checks later)
+  if ((clicked === 'other' || (c1 && c1.chips)) && destState(p.i, dest) === 'same') { await pushSend(p, text, r0 ? r0.userCount : -1, dest, true); }
+  else sameChat(true); // provisional (a new chat got its id): no more presses; the delivery check decides // a real button or Enter: trust it (reconcile checks later)
   if (document.hasFocus() && document.activeElement && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)) window.api.hostFocus(); // give typing back to you (only in the window you're using)
   return { clicked };
 }
 // Press send for content that is still sitting in the box: taught button, then Enter, then the site's built-in send button
 async function pushSend(p, sentText, baseUser = -1, dest, afterClick = true) {
   const a = adapterFor(p);
-  const sameChat = () => { if (movedFrom(p.i, dest, afterClick)) throw new DestChanged(p.i, true, afterClick); };
+  const sameChat = () => {
+    const st = destState(p.i, dest);
+    if (st === 'moved' || (st === 'provisional' && !afterClick)) throw new DestChanged(p.i, true, afterClick);
+    return st === 'same';
+  };
   const head = sentText ? norm(sentText).slice(0, 40) : '';
   const still = async () => {
     const r = await readPane(p.i);
@@ -676,13 +690,13 @@ async function pushSend(p, sentText, baseUser = -1, dest, afterClick = true) {
     ['send button', async () => a.send && run(p, pgClickSend, a.send)],
     ['taught send button', async () => a.taughtSend && a.taughtSend !== a.send && run(p, pgClickSend, a.taughtSend)],
     ['Enter in the box', async () => run(p, pgKeyEnter, a.input)],
-    ['Enter key', async () => { p.wv.focus(); await run(p, pgFocusInput, a.input, false); await pressEnter(p.wv); return true; }],
+    ['Enter key', async () => { p.wv.focus(); await run(p, pgFocusInput, a.input, false); if (!sameChat()) return false; await pressEnter(p.wv); return true; }],
     ['any send button', async () => run(p, pgClickSend, 'button[data-testid="send-button"], button[aria-label="Send message" i], button[aria-label="Send" i], button[type="submit"]')]
   ];
   const log = [];
   for (const [name, fn] of tries) {
     if (!(await still())) { R.sendNote[p.i] = `${new Date().toLocaleTimeString()} sent (${log.length ? log.join(', ') + ' → ' : ''}ok)`; return true; }
-    sameChat(); // never press send in a different chat
+    if (!sameChat()) break; // never press send in a different (or not yet confirmed) chat
     let did = false; try { did = !!(await fn()); } catch {}
     log.push(did ? name : name + ' (not found)');
     if (did) await sleep(1500);
@@ -757,7 +771,7 @@ function parseTurn(raw) {
   const body = end ? t.slice(after, end.index) : t.slice(after);
   const tailOff = respEnd >= 0 ? respEnd : after;
   const tail = t.slice(tailOff);
-  const ur = /(^|\n)[ \t>*#_`]*USER REQUESTS?\b[ \t*_`:]*/.exec(tail);
+  const ur = /(^|\n)[ \t>*#_`]*USER (?:REQUESTS?|QUESTIONS?)\b[ \t*_`:]*/.exec(tail);
   const eot = /\bEND OF TURN\b/.exec(tail);
   const urStart = ur ? ur.index + ur[1].length : -1;
   const cut = ur ? tailOff + urStart : (eot ? tailOff + eot.index : t.length);
@@ -770,17 +784,19 @@ function parseTurn(raw) {
     files.push({ name: fileName(name), content: cleanFileBody(body) });
     return `\u0000FILE${files.length - 1}\u0000`;
   });
-  const rq = /(^|\n)[ \t>*#_`]*[A-Z0-9][A-Z0-9_\- ]*? REQUESTS [A-Z0-9][A-Z0-9_\- ]*?[ \t*_`:]*(?=\n|$)/.exec(tail);
+  const rq = /(^|\n)[ \t>*#_`]*(?:[A-Z0-9][A-Z0-9_\- ]*? REQUESTS [A-Z0-9][A-Z0-9_\- ]*?[ \t*_`:]*(?=\n|$)|NEXT ACTION[ \t*_`:]*)/.exec(tail);
   const rqEnd = ur ? urStart : (eot ? eot.index : tail.length);
   const requests = rq && rq.index < rqEnd ? tail.slice(rq.index + rq[0].length, rqEnd).trim() : '';
   let userRequest = '';
   if (ur) {
     const s = ur.index + ur[0].length;
-    const e = eot && eot.index > s ? eot.index : tail.length;
+    const nxt = /(^|\n)[ \t>*#_`]*(?:NEXT ACTION|SESSION COMPLETE|END OF TURN)\b/.exec(tail.slice(s));
+    const e = nxt ? s + nxt.index : (eot && eot.index > s ? eot.index : tail.length);
     userRequest = tail.slice(s, e).replace(/\bSESSION COMPLETE\b/g, '').trim();
   }
+  const rt = /RESPONDING TO[ \t:]+([A-Z0-9][A-Z0-9 _-]*?)[ \t]+(?:RESPONSE[ \t]+)?#?(\d{1,4})\b/i.exec(t.slice(after, after + 400));
   return {
-    name: start[1], num: start[2], payload, files,
+    name: start[1], num: start[2], payload, files, respondingTo: rt ? { name: rt[1].trim().toUpperCase(), num: rt[2] } : null,
     response: body.replace(/[A-Z0-9_\- ]*$/, '').trim(),
     requests, hasRequests: !!(rq && rq.index < rqEnd), userRequest, complete, hasEnd: !!eot
   };
@@ -830,11 +846,18 @@ function hopContent(parsed) {
   return { text, files };
 }
 
-// One line on every relayed message: long chats forget the rules, and chat apps like to put long work in a document
+const pad3 = (n) => String(n).padStart(3, '0');
+// Every delivered message ends with the exact two lines the AI's reply must start with (the app supplies the numbers)
+function startLines(to, from, num) {
+  const lines = `${aiName(to)} RESPONSE ${pad3(R.nums[to] + 1)} START\nRESPONDING TO ${aiName(from)} ${num}`;
+  const docs = settings.sharedDocs ? ' Long documents go in the Shared Docs folder as Google Docs, with the link in your reply.' : '';
+  return `\n\n(Relay: ${R.remind[to] ? 'your last reply was missing these lines. ' : ''}start your reply with these two lines, exactly:\n${lines}\nThen write normally.${docs} No artifacts or canvas: ${aiName(from)} only gets chat text.)`;
+}
+// Old one-line reminder (kept for the moderator's own messages)
 const reminder = (to) => settings.sharedDocs
   ? `\n\n(Relay: reply here in the chat, in plain text, as ${aiName(to)} RESPONSE … END OF TURN. Long documents go in the Shared Docs folder as Google Docs, with the link in your reply. No artifacts or canvas.)`
   : `\n\n(Relay: reply here in the chat, in plain text, as ${aiName(to)} RESPONSE … END OF TURN. No documents, artifacts or canvas: ${aiName(1 - to)} only gets chat text.)`;
-const docsRule = (i) => settings.sharedDocs ? `\n\nShared documents:\n- For anything long (a spec, a review, a plan), create a Google Doc in this Google Drive folder with your Google Drive connector: ${settings.sharedDocs}\n- Put the doc's link in your response, with a short summary of what's in it and what changed. ${aiName(1 - i)} opens the same doc and works on it there.\n- If you can read the doc but can't edit it, write your changes in your response and ${aiName(1 - i)} will apply them.\n- Still use the RESPONSE format in the chat: the relay only passes chat text. Never use canvas, artifacts or downloads.` : '';
+const docsRule = (i) => settings.sharedDocs ? `\n\nShared documents:\n- For anything long (a spec, a review, a plan), create a Google Doc in this Google Drive folder with your Google Drive connector: ${settings.sharedDocs}\n- Put the doc's link in your response, with a short summary of what's in it and what changed. ${aiName(1 - i)} opens the same doc and works on it there.\n- If you can read the doc but can't edit it, write your changes in your response and ${aiName(1 - i)} will apply them.\n- Still start your chat reply with the two lines the relay gives you: the relay only passes chat text. Never use canvas, artifacts or downloads.` : '';
 function intro(i) {
   const rules = settings.framework.replaceAll('{ME}', aiName(i)).replaceAll('{OTHER}', aiName(1 - i)) + docsRule(i);
   return R.task ? rules + '\n\nTASK:\n' + R.task : rules;
@@ -910,12 +933,16 @@ const destOf = (i) => { const u = curUrl(panes[i]); const id = chatId(u); if (id
 // Has pane i left that destination? Before our send nothing may change at all. After a send (allowBind), a page with no
 // chat id gaining one is the new chat being created by our message, not a move. Older ledger entries (no destId) are bound
 // to the restored chat in reconcile before anything else happens.
-const movedFrom = (i, dest, allowBind = false) => {
-  if (!dest) return false; // not a ledger delivery (moderator message, answer card): nothing to bind. Every delivery gets a destId.
+// 'same' · 'moved' · 'provisional' (aimed at a chat with no id yet, which now has one: it may be our own message
+// creating that chat, but that only counts once our message is seen there)
+const destState = (i, dest) => {
+  if (!dest) return 'same'; // not a ledger delivery (moderator message, answer card). Every delivery gets a destId.
   const cur = destOf(i);
-  if (cur === dest) return false;
-  return !(allowBind && dest.startsWith('url:') && !cur.startsWith('url:'));
+  if (cur === dest) return 'same';
+  return dest.startsWith('url:') && !cur.startsWith('url:') ? 'provisional' : 'moved';
 };
+// Before anything was pressed, any change is a move. After a press, a provisional chat is left to the delivery check.
+const movedFrom = (i, dest, afterPress = false) => { const st = destState(i, dest); return st === 'moved' || (st === 'provisional' && !afterPress); };
 const KEY_VERSION = 2; // bump whenever reading/canonicalising changes the text a message hashes to
 const msgKey = (raw) => (raw ? hashText(norm(canonicalText(raw))) : '');
 const convKey = (i) => chatId(curUrl(panes[i])) || chatPath(curUrl(panes[i])) || `pane${i + 1}`;
@@ -934,7 +961,7 @@ async function saveNow() {
     const r = await window.api.saveSession(snapshot());
     if (r === false || (r && r.error)) throw new Error((r && r.error) || 'not saved');
     if (r && r.where === 'local' && !saveNow.warned) { saveNow.warned = true; note(`Couldn't save the session to Google Drive (${r.driveError || 'error'}), so it was saved on this computer instead.`, true); }
-    if (r && r.where === 'drive') saveNow.warned = false;
+    if (r && r.where === 'drive') { saveNow.warned = false; if (session) session.driveBacked = true; }
     return (r && r.where) || 'drive'; // 'drive' | 'computer' (no Drive set) | 'local' (Drive failed, kept on this computer)
   } catch (e) { recordError('Session save failed: ' + e.message); return false; }
 }
@@ -943,7 +970,7 @@ function setState(e, st, extra = {}) {
   e.state = st;
   e[st + 'At'] = nowIso();
   Object.assign(e, extra);
-  if (!ACTIVE.includes(st)) { delete e.files; delete e.src; R.ledger.slice(0, -8).forEach((o) => { delete o.out; }); } // keep the session file lean once a delivery is settled
+  if (!ACTIVE.includes(st) && st !== 'captured') { delete e.files; delete e.src; R.ledger.slice(0, -8).forEach((o) => { delete o.out; }); } // keep the session file lean once a delivery is settled
   refreshDelivery();
   return saveNow(); // durable before the next step touches a site
 }
@@ -1039,6 +1066,7 @@ async function tickOnce() {
   const fl = inflight();
   // 1) An unconfirmed delivery is resolved by looking at the destination before anything else happens
   if (fl && (fl.state === 'queued' || fl.state === 'uncertain')) { await reconcile(fl, reads[fl.to]); return; }
+  if (fl && fl.state === 'captured' && !fl.attempts && fl.out) { note(`Resuming ${label(fl.from)} ${fl.num || ''} → ${label(fl.to)}: it was saved but never sent.`); await submit(fl); return; }
   // 1b) The AI looks finished but nothing usable came back (often: it wrote the answer into a document)
   if (fl && fl.state === 'awaiting') await checkFormatStall(fl, reads[fl.to]);
   else if (R.formatStall) { R.formatStall = null; pushStatus(); }
@@ -1056,7 +1084,10 @@ async function tickOnce() {
     if (fl && fl.to === i && !isNewReplyFor(fl, r)) continue; // still the previous reply, not the answer to what we sent
     if (R.lastSent[i] && norm(r.text).startsWith(R.lastSent[i])) { knownAdd(i, r.key); continue; } // our own paste echoed back
     if (!stab[i] || stab[i].key !== r.key) { stab[i] = { key: r.key, since: Date.now() }; setPhase(`${label(i)} is replying…`); continue; }
-    const waitMs = endsWithEot(r.text) ? stableMs : fallbackMs;
+    // Done = not working and the text has stopped changing. END OF TURN just lets it go sooner. Without a working
+    // signal for this site, wait longer before trusting a pause.
+    const ad = adapterFor(panes[i]);
+    const waitMs = endsWithEot(r.text) ? stableMs : (ad && ad.busy ? Math.max(stableMs, (settings.doneSec || 10) * 1000) : fallbackMs);
     if (Date.now() - stab[i].since < waitMs) continue;
     // Final check: the AI really is done (same content, nothing running) before anything is relayed
     setPhase(`Checking ${label(i)} is done…`);
@@ -1080,8 +1111,10 @@ async function onFinished(i, r) {
     R.inflight = null;
   } else if (fl) {
     // A new message from the side we are NOT waiting on (e.g. a revision, or something typed there directly)
-    if (parseTurn(r.text)) { addLog({ who: label(i), text: r.text, kind: 'reply', turn: R.turn, num: (parseTurn(r.text) || {}).num }); holdMessage(i, r.text, r.key, (parseTurn(r.text) || {}).num, `it arrived while waiting for ${label(fl.to)}'s reply to RESPONSE ${fl.num || '?'}`); }
-    else note(`${label(i)} posted a message without relay markers while waiting on ${label(fl.to)}. Treated as a side conversation; not forwarded.`);
+    if (R.private[i]) return; // Justin's own conversation
+    const pt = parseTurn(r.text);
+    addLog({ who: label(i), text: r.text, kind: 'reply', turn: R.turn, num: pt ? pt.num : '' });
+    holdMessage(i, r.text, r.key, pt ? pt.num : '', `it arrived while waiting for ${label(fl.to)}'s reply to ${fl.num || '?'}`);
     return;
   }
   await route(i, r.text, r.key);
@@ -1094,26 +1127,28 @@ async function route(i, text, key, opts = {}) {
   try {
     const parsed = parseTurn(text);
     addLog({ who: label(i), text, kind: 'reply', turn: R.turn, num: parsed ? parsed.num : '' });
-    if (R.sideChat[i] && !opts.force) {
-      R.sideChat[i] = false;
-      // A real relay turn (markers + something asked of the other AI) goes on as normal, even if it answers a moderator message
-      const realTurn = parsed && parsed.hasRequests && !isNone(parsed.requests);
-      if (!realTurn) {
-        if (parsed && parsed.userRequest && !isNone(parsed.userRequest)) addQuestion(i, parsed.num, parsed.userRequest);
-        note(`${label(i)} answered the moderator's message${parsed && parsed.num ? ` (RESPONSE ${parsed.num})` : ''}. It asks nothing of ${aiName(1 - i)}, so it wasn't forwarded.`);
-        if (!inflight()) setPhase('Idle: nothing to forward. Tell the moderator what\'s next.');
-        return;
-      }
-      note(`${label(i)} answered the moderator's message with a request for ${aiName(1 - i)}, so it's being relayed.`);
+    R.sideChat[i] = false; // an answer to a moderator message is forwarded like any other reply
+    // Justin's Private switch: this chat's replies stay where they are
+    if (R.private[i] && !opts.force) { note(`${label(i)} is Private, so its reply stays there. Switch it back to Relay to pass replies on.`); return; }
+    // Forward by default: a reply without the relay lines is still passed on, under the app's own header
+    const p = parsed || { name: aiName(i), num: '', payload: text.trim(), files: [], response: text, requests: '', userRequest: '', complete: /\bSESSION COMPLETE\b/.test(text), hasEnd: false, respondingTo: null, plain: true };
+    if (p.requests && !isNone(p.requests) && !norm(p.payload).includes(norm(p.requests).slice(0, 40))) p.payload += `\n\nNEXT ACTION: ${p.requests}`;
+    // RESPONDING TO check: required in the rules, but a missing or wrong line is flagged, never a stop
+    const exp = R.lastIn[i];
+    if (exp && !opts.force) {
+      const got = p.respondingTo;
+      const ok = got && got.name === exp.name && +got.num === +exp.num;
+      if (!ok) {
+        R.remind[i] = true;
+        note(`⚑ ${label(i)}'s reply ${got ? `says RESPONDING TO ${got.name} ${got.num}` : p.plain ? 'is missing the START and RESPONDING TO lines' : 'is missing the RESPONDING TO line'}; it answers ${exp.name} ${exp.num}. Passed on anyway, and ${aiName(i)} gets a reminder.`, true);
+      } else R.remind[i] = false;
     }
-    if (!parsed && !opts.force) { note(`${label(i)} replied without relay markers, so it was treated as a side conversation and not forwarded. Ask the moderator to send it if you want it relayed.`); return; }
-    const p = parsed || { name: aiName(i), num: '', payload: text.trim(), files: [], response: text, requests: '', userRequest: '', complete: false, hasEnd: false };
     // Same message already delivered from this pane? (identity = canonical content, not response number or commit)
     const dup = R.ledger.find((x) => x.from === i && x.hash === key && x.state !== 'cancelled');
     if (dup && !opts.allowRepeat) { note(`Skipped a repeat of ${label(i)} RESPONSE ${p.num || '?'}: identical to the message already delivered at ${fmtTime(dup.awaitingAt || dup.queuedAt)}.`); return; }
     // Loop guard: the same response number keeps coming back with changes
     const recent = Date.now() - 20 * 60000;
-    const sameNum = p.num ? R.ledger.filter((x) => x.from === i && x.num === p.num && x.state !== 'cancelled' && new Date(x.queuedAt || x.capturedAt).getTime() > recent) : [];
+    const sameNum = p.num ? R.ledger.filter((x) => x.from === i && (x.aiNum ?? x.num) === p.num && x.state !== 'cancelled' && new Date(x.queuedAt || x.capturedAt).getTime() > recent) : [];
     if (sameNum.length >= 2 && !opts.force) {
       holdMessage(i, text, key, p.num, 'possible loop');
       block(`possible loop. ${label(i)} RESPONSE ${p.num} has already been delivered ${sameNum.length} times in the last 20 minutes. The newest version is held, not sent.`);
@@ -1123,16 +1158,14 @@ async function route(i, text, key, opts = {}) {
     R.lastFrom = i;
     R.complete[i] = !!p.complete;
     const qBefore = questions.length;
-    if (p.userRequest && !isNone(p.userRequest)) addQuestion(i, p.num, p.userRequest);
-    // Nothing requested of the other AI: forwarding would just start a "nothing to do" ping-pong
-    if (!opts.force && p.hasRequests && isNone(p.requests)) {
-      const asks = p.userRequest && !isNone(p.userRequest);
-      R.waitingOn = asks ? { from: i, num: p.num } : null;
-      setRelay(false, asks
-        ? `Waiting for you: ${aiName(i)} asked you a question and has nothing for ${aiName(1 - i)} to do, so nothing was forwarded. Answer in the chat below; it goes to ${aiName(i)}.`
-        : p.complete ? `${aiName(i)} wrote SESSION COMPLETE and has nothing more for ${aiName(1 - i)}. Relay off.`
-        : `${aiName(i)} has nothing for ${aiName(1 - i)} to do (REQUESTS: NONE), so nothing was forwarded. Relay off.`);
-      if (asks && R.preapproved.length) autoModerate(i, p);
+    const asks = p.userRequest && !isNone(p.userRequest);
+    if (asks) addQuestion(i, p.num, p.userRequest);
+    // Questions for Justin queue up and the relay keeps going. Only a question marked "blocking" pauses it.
+    if (!opts.force && asks && /\bblocking\b/i.test(p.userRequest)) {
+      R.waitingOn = { from: i, num: p.num };
+      holdMessage(i, text, key, p.num, 'waiting for your answer to a blocking question');
+      setRelay(false, `Waiting for you: ${aiName(i)} asked a blocking question. Answer in the chat below; it goes out with the held message when you say so.`);
+      if (R.preapproved.length) autoModerate(i, p);
       return;
     }
     if (!opts.force) {
@@ -1140,6 +1173,7 @@ async function route(i, text, key, opts = {}) {
       if (R.turn >= maxTurns()) { holdMessage(i, text, key, p.num, `max turns (${maxTurns()}) reached`); setRelay(false, `Reached ${maxTurns()} turns. Relay off. The last message is held: turn the relay on and ask the moderator to send it.`); summarizeSoon(); return; }
       if ($('#pauseOnQ').checked && questions.length > qBefore) { holdMessage(i, text, key, p.num, 'waiting for your answer'); setRelay(false, 'Relay off so you can answer the question. The message is held and goes out (with your answer) when you ask the moderator to send it.'); return; }
     }
+    if (R.private[1 - i] && !opts.force) { holdMessage(i, text, key, p.num, `${label(1 - i)} is Private`); note(`${label(1 - i)} is Private, so ${label(i)}'s reply is held. Switch it back to Relay and ask the moderator to send it.`, true); return; }
     await deliver(i, p, key, text);
   } catch (e) {
     note('Error: ' + e.message, true);
@@ -1154,14 +1188,19 @@ async function route(i, text, key, opts = {}) {
 async function deliver(i, p, key, src = '') {
   const to = 1 - i;
   const hop = hopContent(p);
-  let out = hop.text;
+  // The app numbers every message itself; the AI's own number is kept in the record only
+  const appNum = pad3(++R.nums[i]);
+  const hdr = `${aiName(i)} RESPONSE ${appNum} START`;
+  let out = p.plain ? `${hdr}\n${hop.text}` : hop.text.replace(/^[ \t>*#_`]*[A-Z0-9][A-Z0-9_\- ]*? RESPONSE (?:\d{1,4}|#{1,4}|[A-Z0-9-]{1,8}) START\b/, hdr);
+  if (!out.startsWith(hdr)) out = `${hdr}\n${out}`;
   if (!R.introduced[to]) out = intro(to) + `\n\nBelow is ${aiName(i)}'s latest reply.\n\n` + out;
   const answers = R.queued[to].length;
   if (answers) out += '\n\nUSER RESPONSE\n' + R.queued[to].join('\n\n');
-  out += reminder(to);
+  out += startLines(to, i, appNum);
+  R.lastIn[to] = { name: aiName(i), num: appNum };
   const base = await readPane(to);
   const e = {
-    id: `${convKey(i)}|${key}`, from: i, to, conv: convKey(i), dest: convKey(to), destId: destOf(to), hash: key, num: p.num || '',
+    id: `${convKey(i)}|${key}`, from: i, to, conv: convKey(i), dest: convKey(to), destId: destOf(to), hash: key, num: appNum, aiNum: p.num || '',
     state: 'captured', capturedAt: nowIso(), attempts: 0, answers, introduces: !R.introduced[to],
     base: { count: base ? base.count : 0, id: base ? base.id : '', hash: base ? base.key : '', userCount: base ? base.userCount : -1, userLast: base ? base.userLast || '' : '' },
     headHash: hashText(norm(out).slice(0, 120)),
@@ -1195,9 +1234,11 @@ async function destinationMoved(e, pasted, maybeSent = false) {
 async function submit(e) {
   // The delivery record must be on disk before anything is pasted: otherwise a crash could double-send
   const saved = await setState(e, 'queued');
-  if (!saved || saved === 'local') {
+  if (saved === 'drive') session.driveBacked = true;
+  const driveLost = saved === 'local' || (saved === 'computer' && session && session.driveBacked);
+  if (!saved || driveLost) {
     await setState(e, 'captured');
-    block(saved === 'local'
+    block(driveLost
       ? `couldn't save the delivery record to Google Drive (it's saved on this computer only), so ${label(e.from)} RESPONSE ${e.num || '?'} was NOT sent to ${label(e.to)}. Your other computer reads this session from Drive, so sending now could make the two disagree. Check Google Drive, then turn the relay back on.`
       : `couldn't save the delivery record, so ${label(e.from)} RESPONSE ${e.num || '?'} was NOT sent to ${label(e.to)}. Check the Google Drive folder in Settings, then turn the relay back on.`);
     return;
@@ -1224,7 +1265,7 @@ async function verifySubmitted(e) {
   let stuck = false;
   for (let k = 0; k < 40; k++) {
     await sleep(750);
-    if (movedFrom(e.to, e.destId, true)) return 'moved'; // only the original chat can confirm it
+    if (destState(e.to, e.destId) === 'moved') return 'moved'; // only the original chat can confirm it
     const c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
     stuck = !!(c && c.chips);
     if (stuck) { if (k % 4 === 3) { try { await pushSend(p, e.out, e.base.userCount, e.destId, true); } catch (err) { if (err instanceof DestChanged) return 'moved'; throw err; } } continue; } // attachment still in the box: not sent yet
@@ -1233,14 +1274,12 @@ async function verifySubmitted(e) {
     if (!r) continue;
     const ev = userEvidence(e, r);
     if (ev === 'match') { bindDest(e); return 'yes'; }
-    if (ev !== 'none') continue; // a different or unreadable message appeared: reconcile sorts it out, never assume it was ours
-    // Sites that can't show sent messages: only a NEW answer counts (busy alone or an empty box is not proof)
-    if (r.userCount < 0 && (isNewReplyFor(e, r) || r.count > e.base.count)) { bindDest(e); return 'yes'; }
+    // anything else (a different message, an unreadable one, or a site that can't show sent messages) isn't proof
   }
   return stuck ? 'stuck' : 'unknown';
 }
 // A delivery aimed at a chat with no id yet binds to the id the chat gets once our message is confirmed in it
-function bindDest(e) { if (e.destId && e.destId.startsWith('url:')) { const cur = destOf(e.to); if (!cur.startsWith('url:')) e.destId = cur; } }
+function bindDest(e) { if (destState(e.to, e.destId) === 'provisional') e.destId = destOf(e.to); } // only called once our message is seen there
 async function markSubmitted(e) {
   if (e.answers) R.queued[e.to].splice(0, e.answers); // your answers are removed only once they really went out
   if (e.introduces) R.introduced[e.to] = true;
@@ -1254,13 +1293,22 @@ async function markSubmitted(e) {
 async function reconcile(e, r) {
   const p = panes[e.to]; const a = adapterFor(p);
   if (!a) return;
-  if (e.destId === undefined) e.destId = destOf(e.to); // older record: bind to the chat restored with the session
+  if (e.destId === undefined) { // a record from before chat tracking: never guess which chat it belongs to
+    await setState(e, 'uncertain', { moved: true, destId: '' });
+    block(`${label(e.from)} RESPONSE ${e.num || '?'} was being delivered to ${label(e.to)} before this update, and I can't tell which chat it went to. Look at ${label(e.to)}: tell the moderator "it arrived" or "resend".`);
+    return;
+  }
   // Waiting on Justin to say whether it reached the old chat: nothing automatic
   if (e.moved) { if (!R.blocker) block(`${label(e.from)} RESPONSE ${e.num || '?'} may or may not have reached ${label(e.to)}'s old chat. Tell the moderator "it arrived" or "resend".`); return; }
   // Only the original chat can say whether it arrived: never resend into a different conversation
-  if (movedFrom(e.to, e.destId, true)) { await destinationMoved(e, false, true); return; }
+  const dst = destState(e.to, e.destId);
+  if (dst === 'moved') { await destinationMoved(e, false, true); return; }
   if (!r) { try { r = await readPane(e.to); } catch { return; } }
   if (!r || r.error) return; // can't read the page right now: try again next tick, never guess
+  if (dst === 'provisional') { // a new chat got its id: ours only if our message is there
+    if (userEvidence(e, r) === 'match' || headMatches(e, r)) { bindDest(e); await markSubmitted(e); note(`Checked ${label(e.to)}: the message had arrived. Not resending.`); return; }
+    await destinationMoved(e, false, true); return;
+  }
   const comp = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
   if (comp && comp.chips && !r.busy) {
     try { await pushSend(p, e.out, e.base.userCount, e.destId, true); } catch (err) { if (err instanceof DestChanged) { await destinationMoved(e, true, true); return; } throw err; }
@@ -1277,8 +1325,7 @@ async function reconcile(e, r) {
     block(`${label(e.to)} shows a new message I can't match to ${label(e.from)} RESPONSE ${e.num || '?'}. Look at ${label(e.to)} and tell the moderator "it arrived" or "resend".`);
     return;
   }
-  const arrived = ev === 'match' || headMatches(e, r)
-    || (r.userCount < 0 && (isNewReplyFor(e, r) || r.count > e.base.count)); // no sent-message evidence on this site: only a new answer counts
+  const arrived = ev === 'match' || headMatches(e, r); // only our own message (or attachment) in the destination counts
   if (arrived) { bindDest(e); await markSubmitted(e); note(`Checked ${label(e.to)}: the message had arrived. Not resending.`); return; }
   // The site shows sent messages but none is new, yet the AI is working or answered: something else started it. Don't guess.
   if (r.userCount >= 0 && (r.busy || isNewReplyFor(e, r))) {
@@ -1333,6 +1380,16 @@ async function sendOnly(i, text, files = [], maxWaitMs, dest = '') {
   return typeAndSend(p, text, files.length ? 40 : 5, dest);
 }
 
+// One plain status line for the moderator and the debug report: working / waiting / recovering / stuck
+function relayHealth() {
+  const fl = inflight();
+  if (R.blocker) return `stuck: ${R.blocker}`;
+  if (!R.on) return R.held.length ? `off · ${R.held.length} message(s) held` : 'off';
+  if (fl && (fl.state === 'queued' || fl.state === 'uncertain')) return `recovering: checking whether ${label(fl.from)} ${fl.num || ''} reached ${label(fl.to)}`;
+  if (working[0] || working[1]) return `working: ${[0, 1].filter((i) => working[i]).map((i) => aiName(i)).join(' and ')}`;
+  if (fl && fl.state === 'awaiting') return `waiting for ${aiName(fl.to)} to answer ${label(fl.from)} ${fl.num || ''}`;
+  return 'waiting for a reply';
+}
 // Compact delivery status under Start/Stop
 function deliveryText() {
   const fl = inflight();
@@ -1379,7 +1436,7 @@ function remoteState() {
   const dtop = doctor && doctor.auto && doctorShownFor === lastActivity && doctor.findings.find((f) => f.level === 'problem');
   if (dtop) return { kind: 'waiting', title: 'Stopped · Doctor found why', detail: dtop.text, since: doctor.at };
   if (R.blocker) return { kind: 'blocked', title: 'Blocked', detail: R.blocker };
-  if (R.formatStall) { const w = aiName(R.formatStall.to) === 'CLAUDE' ? 'Claude' : aiName(R.formatStall.to) === 'CHATGPT' ? 'ChatGPT' : aiName(R.formatStall.to); return { kind: 'waiting', title: `${w} didn't use the relay format`, detail: `Asked ${w} to repost its answer in the chat`, since: R.formatStall.at }; }
+  if (R.formatStall) { const w = aiName(R.formatStall.to) === 'CLAUDE' ? 'Claude' : aiName(R.formatStall.to) === 'CHATGPT' ? 'ChatGPT' : aiName(R.formatStall.to); return { kind: 'waiting', title: `${w}'s answer isn't in the chat`, detail: `Asked ${w} to post its answer in the chat`, since: R.formatStall.at }; }
   if (isBusy()) {
     const who = working[0] && working[1] ? 'Both AIs are working' : working[0] ? `${aiName(0) === 'CLAUDE' ? 'Claude' : aiName(0) === 'CHATGPT' ? 'ChatGPT' : aiName(0)} is working` : working[1] ? `${aiName(1) === 'CLAUDE' ? 'Claude' : aiName(1) === 'CHATGPT' ? 'ChatGPT' : aiName(1)} is working` : 'Sending';
     return { kind: 'busy', title: `Busy · ${who}`, detail: R.phase || '', since: busySince };
@@ -1597,7 +1654,7 @@ function renderSummary() {
 const MOD_TOOLS = [
   { name: 'answer_questions',
     description: "Record Justin's answer. It is attached as a USER RESPONSE block to the next message each target AI receives. Write the answer so it stands on its own (briefly restate what it answers). Mark which questions it resolves.",
-    input_schema: { type: 'object', properties: {
+    input_schema: { type: 'object', properties: { confirm: { type: 'boolean', description: 'Set true ONLY if Justin\'s instruction was genuinely unclear, so he sees the text and confirms before it goes. Otherwise leave it out: it is sent straight away.' },
       answer: { type: 'string', description: "Justin's answer, written clearly" },
       question_ids: { type: 'array', items: { type: 'integer' }, description: 'Ids of the questions this resolves (Q numbers), if any' },
       to: { type: 'string', enum: ['both', 'ai1', 'ai2'], description: 'Default both' },
@@ -1609,11 +1666,11 @@ const MOD_TOOLS = [
     input_schema: { type: 'object', properties: { action: { type: 'string', enum: ['on', 'off'] } }, required: ['action'] } },
   { name: 'relay_latest',
     description: "Pick up a conversation: copy the latest reply currently in one pane over to the other AI right now (with the relay rules if that AI hasn't had them). Refuses if that exact message was already delivered, unless allow_repeat is true (only when Justin explicitly asks to resend). Checks first that the source AI has finished working.",
-    input_schema: { type: 'object', properties: { from_pane: { type: 'integer', enum: [1, 2] }, allow_repeat: { type: 'boolean' }, cancel_pending: { type: 'boolean' }, justin_says_done: { type: 'boolean', description: 'Only when Justin has looked and says that AI is finished, but it still reads as working.' } }, required: ['from_pane'] } },
+    input_schema: { type: 'object', properties: { confirm: { type: 'boolean', description: 'Set true ONLY if Justin\'s instruction was genuinely unclear, so he sees the text and confirms before it goes. Otherwise leave it out: it is sent straight away.' }, from_pane: { type: 'integer', enum: [1, 2] }, allow_repeat: { type: 'boolean' }, cancel_pending: { type: 'boolean' }, justin_says_done: { type: 'boolean', description: 'Only when Justin has looked and says that AI is finished, but it still reads as working.' } }, required: ['from_pane'] } },
   { name: 'delivery_status', description: 'The delivery ledger: what is in flight (queued, uncertain, awaiting a reply), held messages, and the last few deliveries with times. Use when Justin asks what was delivered, or when the relay is blocked.',
     input_schema: { type: 'object', properties: {} } },
   { name: 'resolve_delivery', description: "Resolve a blocked or uncertain delivery, or a held message. mark_arrived (Justin confirms the destination got it), resend (only if it really didn't arrive; needs his OK), cancel (drop the in-flight delivery), send_held / drop_held (index from delivery_status).",
-    input_schema: { type: 'object', properties: { action: { type: 'string', enum: ['mark_arrived', 'resend', 'cancel', 'send_held', 'drop_held'] }, index: { type: 'integer' } }, required: ['action'] } },
+    input_schema: { type: 'object', properties: { confirm: { type: 'boolean', description: 'Set true ONLY if Justin\'s instruction was genuinely unclear, so he sees the text and confirms before it goes. Otherwise leave it out: it is sent straight away.' }, action: { type: 'string', enum: ['mark_arrived', 'resend', 'cancel', 'send_held', 'drop_held'] }, index: { type: 'integer' } }, required: ['action'] } },
   { name: 'check_panes', description: "Check whether each AI is idle or still working (stop button, streaming, text still changing), and whether its latest reply ends with END OF TURN. Use before acting, and when Justin asks if something is stuck.",
     input_schema: { type: 'object', properties: {} } },
   { name: 'read_sent', description: "Read the exact text the relay last sent to a pane (and a few before it). Use this when the site shows a message as an attachment chip and you can't read it on the page.",
@@ -1622,10 +1679,10 @@ const MOD_TOOLS = [
     input_schema: { type: 'object', properties: { pane: { type: 'integer', enum: [1, 2] } }, required: ['pane'] } },
   { name: 'send_to_pane',
     description: "Type your own separate message into a pane and send it (not part of the word-for-word relay). Waits until that AI is idle. If its reply asks something of the other AI (REQUESTS not NONE), the relay forwards it like any turn; otherwise it stays put.",
-    input_schema: { type: 'object', properties: { pane: { type: 'integer', enum: [1, 2] }, text: { type: 'string' } }, required: ['pane', 'text'] } },
+    input_schema: { type: 'object', properties: { confirm: { type: 'boolean', description: 'Set true ONLY if Justin\'s instruction was genuinely unclear, so he sees the text and confirms before it goes. Otherwise leave it out: it is sent straight away.' }, pane: { type: 'integer', enum: [1, 2] }, text: { type: 'string' } }, required: ['pane', 'text'] } },
   { name: 'preapprove',
     description: "Save a standing OK from Justin for a next step (e.g. \"if Claude asks to release PR #12, yes\"). When an AI later pauses to ask him something this clearly covers, you send it to that AI without another approval card and the relay continues. Each pre-approval is used once. Use action=list to show them, clear to remove one (id) or all.",
-    input_schema: { type: 'object', properties: {
+    input_schema: { type: 'object', properties: { confirm: { type: 'boolean', description: 'Set true ONLY if Justin\'s instruction was genuinely unclear, so he sees the text and confirms before it goes. Otherwise leave it out: it is sent straight away.' },
       action: { type: 'string', enum: ['add', 'list', 'clear'] },
       text: { type: 'string', description: 'The exact answer to send, written to stand on its own' },
       covers: { type: 'string', description: 'What question or step it covers, in a few words' },
@@ -1658,27 +1715,29 @@ function modSystem() {
   return `You are the moderator inside "Journey Relay", Justin's desktop app that relays a conversation between two AI chat websites.
 AI 1 = ${aiName(0)} (${curUrl(panes[0])}). AI 2 = ${aiName(1)} (${curUrl(panes[1])}).
 
-How it works: the relay is one switch. When it's ON, every finished reply from either AI is copied to the other AI (it only counts as finished when END OF TURN is the last thing in it and the page shows no sign of the AI still working). Justin can also type into either chat himself at any time. Each AI gets the relay rules once, with its first relayed message. Each AI replies in a fixed format (NAME RESPONSE ### START / END, a NAME REQUESTS OTHER block, a USER REQUEST block, END OF TURN). The app copies the RESPONSE and REQUESTS blocks word-for-word to the other AI. Questions from USER REQUEST blocks are shown to Justin in this chat (as Q1, Q2…) and listed below.
+How it works: the relay is one switch. When it's ON, every finished reply from either AI is passed to the other AI, format or not (finished = the AI stopped working and its text stopped changing). A chat Justin switches to Private is left out: nothing from it is passed on and nothing is delivered into it. Each AI gets the relay rules with its first relayed message. The app numbers every message itself and ends each delivery with the two lines the AI's reply should start with ("NAME RESPONSE 004 START" / "RESPONDING TO OTHER 003"); if a reply leaves them out or gets them wrong, it is still passed on and flagged with ⚑. Questions for Justin (USER QUESTION, or USER REQUEST in older replies) are shown to Justin in this chat (as Q1, Q2…) and listed below; the relay keeps going unless a question is marked blocking.
 
 Your job: Justin messages you here, usually on the go. Keep replies short and plain.
 - Justin answers questions loosely: right away, later, several at once, or in passing. When a message answers something, call answer_questions with a clear standalone answer, the matching question_ids, and to="both" unless he says otherwise. Do not use deliver_now unless he asks to send it without continuing the relay.
 - Answers ride along with the next message each AI receives. If the relay is OFF and Justin wants things moving again, turn it on; if nothing new is coming (both AIs are waiting), use relay_latest to send the last reply across so his answer goes out with it.
-- When the relay says "Waiting for you" and Justin answers, call answer_questions with to = the AI that asked and deliver_now=true, then relay_control on. Don't send his answer to both AIs at once.
+- When the relay says "Waiting for you" (a blocking question) and Justin answers, call answer_questions with to = the AI that asked, then send the held message with resolve_delivery send_held so his answer goes with it, and turn the relay on. Don't send his answer to both AIs at once.
 - If Justin OKs a step ahead of time ("if it asks to release, go ahead"), save it with preapprove. When the relay pauses because an AI is waiting on him and a pre-approval clearly covers that question, call answer_questions with use_preapproval, to = that AI, deliver_now=true, then relay_control on. If it doesn't clearly cover it, don't stretch it: tell Justin in one line and wait.
 - To pick up a conversation, use relay_latest from the side that spoke last. It refuses messages that were already delivered: never force a repeat unless Justin explicitly asks.
 - If the relay is blocked, explain the blocker in one or two plain sentences and ask Justin which single message should go next. Use delivery_status and resolve_delivery. Never replay a pile of held or duplicate messages.
-- Replies to your own messages (send_to_pane) are forwarded only if they ask something of the other AI; otherwise they stay put.
+- Replies to your own messages (send_to_pane) are passed on like any other reply while the relay is on.
 - Justin keeps a Questions card above this chat: it shows open questions, marks the ones the relay is waiting on as NEEDED, and hides answered or dropped ones. Keep it accurate: when he answers, mark the question ids in answer_questions; when he says "later" or "skip", or a question is clearly out of date or repeated, use update_questions.
 - Long messages may show up on a site as an attachment chip. To see what was sent, use read_sent.
-- Before sending anything or saying an AI is done, call check_panes. Never send to an AI that is still working, even if it already wrote END OF TURN.
-- Anything you send to the AIs (answers, your own messages, edits, a new task) shows Justin an approval card with the exact text, and nothing goes out until he clicks Send (he may edit it first). Just call the tool; don't ask for permission in text first. If he declines, ask what he'd like instead.
+- Before sending anything or saying an AI is done, call check_panes. Never send to an AI that is still working.
+- When Justin asks you to send direction, information, an answer or anything else to the AIs, send it straight away, even when you word it yourself. Don't show a confirmation card and don't ask for permission in text first. Only when his message is genuinely unclear (you can't tell what he means or who it's for), call the tool with confirm: true so he sees the exact text and clicks Send. If he declines, ask what he'd like instead.
 - Turn the relay on or off when he asks.
 - When he asks where things stand, answer from the summary and transcript.
 - Push back when the two AIs loop, drift off task, or miss something, and tell him.
 
 Relay: ${relayStatus()}
-${R.waitingOn ? `Waiting on Justin: ${aiName(R.waitingOn.from)} (AI ${R.waitingOn.from + 1}) asked a question in RESPONSE ${R.waitingOn.num || '?'} and has nothing for the other AI.
-` : ''}${[0, 1].filter((i) => R.perm[i]).map((i) => `PERMISSION PROMPT in AI ${i + 1} (${aiName(i)}), waiting on Justin: "${short(R.perm[i].text, 400)}" Buttons: ${R.perm[i].buttons.join(' / ')}. You can't click it; Justin answers on the card or his phone.\n`).join('')}Delivery: ${deliveryText().text}
+${R.waitingOn ? `Waiting on Justin: ${aiName(R.waitingOn.from)} (AI ${R.waitingOn.from + 1}) asked a blocking question in RESPONSE ${R.waitingOn.num || '?'}; its message is held.
+` : ''}${[0, 1].filter((i) => R.perm[i]).map((i) => `PERMISSION PROMPT in AI ${i + 1} (${aiName(i)}), waiting on Justin: "${short(R.perm[i].text, 400)}" Buttons: ${R.perm[i].buttons.join(' / ')}. You can't click it; Justin answers on the card or his phone.\n`).join('')}Status: ${relayHealth()}
+Private chats: ${[0, 1].filter((i) => R.private[i]).map((i) => label(i)).join(', ') || 'none'}
+Delivery: ${deliveryText().text}
 Held messages: ${R.held.length ? R.held.map((h, k) => `#${k + 1} ${label(h.from)} RESPONSE ${h.num || '?'} (${h.why})`).join('; ') : 'none'}
 Safe for Justin to type in the chats: ${isBusy() ? 'NO (an AI is working or the relay is sending)' : 'yes'}
 Goal: ${R.task || '(none set)'}
@@ -1714,7 +1773,7 @@ async function runTool(name, x) {
         R.preapproved = R.preapproved.filter((a) => a !== pa);
         ok = { ok: true, text: pa.text };
         note(`Used your pre-approval #${pa.id} (${pa.covers || 'next step'}) → ${label(targets[0])}.`);
-      } else ok = await askApproval(`Your answer → ${targets.map((i) => `${label(i)} (${aiName(i)})`).join(' + ')}`, x.answer);
+      } else ok = await approveSend(x, `Your answer → ${targets.map((i) => `${label(i)} (${aiName(i)})`).join(' + ')}`, x.answer);
       if (!ok.ok) return declined(ok);
       x.answer = ok.text;
       targets.forEach((i) => R.queued[i].push(x.answer));
@@ -1749,7 +1808,7 @@ async function runTool(name, x) {
       const key = msgKey(text);
       const dup = R.ledger.find((y) => y.from === from && y.hash === key && y.state !== 'cancelled');
       if (dup && !x.allow_repeat) return { error: `That exact message was already delivered to ${label(dup.to)} at ${fmtTime(dup.awaitingAt || dup.queuedAt)} (${dup.state}). Only resend if Justin explicitly wants it again (allow_repeat=true).` };
-      const ok = await askApproval(`Send ${label(from)}'s latest reply → ${label(1 - from)} (${aiName(1 - from)})`, text);
+      const ok = await approveSend(x, `Send ${label(from)}'s latest reply → ${label(1 - from)} (${aiName(1 - from)})`, text);
       if (!ok.ok) return declined(ok);
       if (fl && ACTIVE.includes(fl.state)) { await setState(fl, 'cancelled'); R.inflight = null; }
       knownAdd(from, key);
@@ -1770,7 +1829,7 @@ async function runTool(name, x) {
         const h = R.held[(x.index | 0) - 1];
         if (!h) return { error: 'No held message with that index.' };
         if (fl && ACTIVE.includes(fl.state)) return { error: `Something is still ${fl.state}: ${label(fl.from)} RESPONSE ${fl.num || '?'} → ${label(fl.to)}. Resolve that first.` };
-        const ok = await askApproval(`Send held ${label(h.from)} RESPONSE ${h.num || '?'} → ${label(1 - h.from)} (${aiName(1 - h.from)})`, h.text);
+        const ok = await approveSend(x, `Send held ${label(h.from)} RESPONSE ${h.num || '?'} → ${label(1 - h.from)} (${aiName(1 - h.from)})`, h.text);
         if (!ok.ok) return declined(ok);
         R.held = R.held.filter((y) => y !== h);
         R.blocker = '';
@@ -1786,10 +1845,14 @@ async function runTool(name, x) {
       if (!fl) return { error: 'Nothing is in flight.' };
       if (x.action === 'mark_arrived') { await markSubmitted(fl); R.blocker = ''; refreshDelivery(); return { ok: true, delivery: deliveryText().text }; }
       if (x.action === 'resend') {
-        const ok = await askApproval(`Resend ${label(fl.from)} RESPONSE ${fl.num || '?'} → ${label(fl.to)} (only if it really didn't arrive)`, fl.out || '(text not available)');
+        const target = destOf(fl.to);
+        const ok = await approveSend(x, `Resend ${label(fl.from)} RESPONSE ${fl.num || '?'} → ${label(fl.to)}, chat ${target.replace(/^url:/, '').slice(0, 40)} (only if it really didn't arrive)`, fl.out || '(text not available)');
         if (!ok.ok || !fl.out) return ok.ok ? { error: 'The text of that message is no longer available. Use relay_latest instead.' } : DECLINED;
         R.blocker = ''; fl.out = ok.text;
-        if (fl.moved) { fl.moved = false; fl.destId = destOf(fl.to); } // Justin chose the chat now on screen
+        if (destOf(fl.to) !== target) return { error: `${label(fl.to)} changed chats while you were deciding. Nothing was sent; ask again.` };
+        fl.moved = false; fl.destId = target; // Justin chose the chat now on screen
+        const nb = await readPane(fl.to); // fresh starting point in that chat, so the check after sending is about this send
+        if (nb) fl.base = { count: nb.count, id: nb.id || '', hash: nb.key, userCount: nb.userCount, userLast: nb.userLast || '' };
         await submit(fl);
         return { ok: true, delivery: deliveryText().text };
       }
@@ -1804,7 +1867,7 @@ async function runTool(name, x) {
     }
     case 'send_to_pane': {
       const p = P(x.pane);
-      const ok = await askApproval(`Message → ${p.label} (${aiName(p.i)})`, x.text);
+      const ok = await approveSend(x, `Message → ${p.label} (${aiName(p.i)})`, x.text);
       if (!ok.ok) return declined(ok);
       addLog({ who: 'Moderator', to: p.label, text: ok.text, kind: 'moderator' });
       R.sideChat[p.i] = true; // its answer is a side conversation: not forwarded unless asked
@@ -1815,7 +1878,7 @@ async function runTool(name, x) {
       if (x.action === 'list') return { preapproved: R.preapproved };
       if (x.action === 'clear') { R.preapproved = x.id ? R.preapproved.filter((a) => a.id !== x.id) : []; autosave(); return { preapproved: R.preapproved }; }
       if (!x.text) return { error: 'text is required' };
-      const ok = await askApproval(`Pre-approve${x.covers ? ` (${x.covers})` : ''} → sent automatically when ${x.to === 'ai1' ? label(0) : x.to === 'ai2' ? label(1) : 'either AI'} asks`, x.text);
+      const ok = await approveSend(x, `Pre-approve${x.covers ? ` (${x.covers})` : ''} → sent automatically when ${x.to === 'ai1' ? label(0) : x.to === 'ai2' ? label(1) : 'either AI'} asks`, x.text);
       if (!ok.ok) return declined(ok);
       const id = R.preapproved.reduce((m, a) => Math.max(m, a.id), 0) + 1;
       R.preapproved.push({ id, text: ok.text, covers: x.covers || '', to: x.to || 'either' });
@@ -1848,6 +1911,20 @@ async function runTool(name, x) {
 
 // Anything the moderator wants to send to the AIs waits for Justin's OK here
 let pendingApproval = null; // the approval card waiting for Send / Don't send
+// Justin's rule: the moderator sends what he asked for without a confirmation card, even when it words his answer
+// itself. A card appears only when the moderator flags his message as genuinely unclear (confirm: true).
+async function approveSend(x, title, text) {
+  if (x && x.confirm) return askApproval(title, text);
+  const box = $('#modChat');
+  const d = document.createElement('div');
+  d.className = 'm approve ok';
+  d.innerHTML = '<details><summary class="ap-title"></summary><div class="ap-body"></div></details>';
+  $('.ap-title', d).textContent = `${hm()} · Sent · ${title}`;
+  $('.ap-body', d).textContent = text;
+  if (box) { const empty = $('.empty', box); if (empty) empty.remove(); box.appendChild(d); d.scrollIntoView({ block: 'end' }); }
+  addLog({ who: 'Moderator', text: `${title}\n${text}`, kind: 'moderator' });
+  return { ok: true, text };
+}
 function askApproval(title, text) {
   return new Promise((resolve) => {
     const box = $('#modChat');
@@ -2067,7 +2144,7 @@ async function runDoctor(auto = false) {
       const r = await readPane(fl.to).catch(() => null);
       const idle = now - Math.max(lastWorkAt[fl.to], new Date(fl.awaitingAt || fl.queuedAt).getTime());
       if (r && idle > 120000 && !(isNewReplyFor(fl, r) && parseTurn(r.text))) {
-        add('problem', 'Reply format', `${aiShort(fl.to)} looks finished, but its answer isn't in relay format.`, 'It may have gone into a document, or not been written yet.', [
+        add('problem', 'Reply format', `${aiShort(fl.to)} looks finished, but its answer isn't in the chat.`, 'It may have gone into a document, or not been written yet.', [
           [`Ask ${aiShort(fl.to)} to repost in chat`, () => { fl.nudgedAt = null; R.formatStall = null; return sendOnly(fl.to, `Relay: your answer to ${aiName(fl.from)} RESPONSE ${fl.num || ''} didn't come through. Please post it here in the chat as plain text: ${aiName(fl.to)} RESPONSE START … END, ${aiName(fl.to)} REQUESTS ${aiName(fl.from)}, USER REQUEST, END OF TURN.`, [], 120000); }],
           ['Send it anyway', () => runTool('relay_latest', { from_pane: fl.to + 1, justin_says_done: true, cancel_pending: true })]]);
       }
@@ -2170,23 +2247,22 @@ async function checkFormatStall(fl, r) {
   const idle = now - Math.max(lastWorkAt[fl.to], new Date(fl.awaitingAt || fl.queuedAt).getTime());
   const stallMs = (settings.stallMin ?? 4) * 60000, idleMs = (settings.stallIdleMin ?? 2.5) * 60000;
   if (sinceSend < stallMs || idle < idleMs) return;
-  const parsed = parseTurn(r.text);
-  const usable = isNewReplyFor(fl, r) && (parsed || (r.text || '').length >= 600);
-  if (usable) return; // a real reply: the normal path handles it
+  const usable = isNewReplyFor(fl, r) && !!(r.text || '').trim();
+  if (usable) return; // any real reply in the chat: the normal path forwards it, format or not
   const who = aiName(fl.to) === 'CLAUDE' ? 'Claude' : aiName(fl.to) === 'CHATGPT' ? 'ChatGPT' : aiName(fl.to);
   if (!fl.nudgedAt) {
     fl.nudgedAt = nowIso(); saveNow();
     R.formatStall = { id: fl.id, to: fl.to, at: fl.nudgedAt };
-    note(`${who} looks finished, but its answer didn't come back in relay format (it may have gone into a document). Asking ${who} once to repost it in the chat.`, false);
+    note(`${who} looks finished, but no answer appeared in the chat (it may have gone into a document or canvas). Asking ${who} once to post it in the chat.`, false);
     pushStatus();
     try {
-      await sendOnly(fl.to, `Relay: your answer to ${aiName(fl.from)} RESPONSE ${fl.num || ''} didn't come through. It may have gone into a document, artifact or canvas, which the relay can't read. Please post it again here in the chat as plain text${settings.sharedDocs ? ' (a link to a Google Doc in the Shared Docs folder is fine)' : ''}:\n\n${aiName(fl.to)} RESPONSE START … END\n${aiName(fl.to)} REQUESTS ${aiName(fl.from)}\nUSER REQUEST\nEND OF TURN`, [], 120000);
+      await sendOnly(fl.to, `Relay: your answer to ${aiName(fl.from)} ${fl.num || ''} didn't come through. It may have gone into a document, artifact or canvas, which the relay can't read. Please post it here in the chat${settings.sharedDocs ? ' (a link to a Google Doc in the Shared Docs folder is fine)' : ''}, starting with:\n${aiName(fl.to)} RESPONSE ${pad3(R.nums[fl.to] + 1)} START\nRESPONDING TO ${aiName(fl.from)} ${fl.num || ''}`, [], 120000);
     } catch (e) { recordError('Format nudge: ' + e.message); }
     return;
   }
   if (!fl.stallBlocked && now - new Date(fl.nudgedAt).getTime() > stallMs) {
     fl.stallBlocked = true; saveNow();
-    block(`${who} still hasn't answered ${aiName(fl.from)} RESPONSE ${fl.num || '?'} in relay format. Look at the ${who} pane: if the answer is there, tell the moderator "send ${who}'s reply anyway"; otherwise ask it again.`);
+    block(`${who} still hasn't answered ${aiName(fl.from)} ${fl.num || '?'} in the chat. Look at the ${who} pane: if the answer is there, tell the moderator "send ${who}'s reply anyway"; otherwise ask it again.`);
   }
 }
 
@@ -2371,7 +2447,7 @@ function newSession() {
   session = null; chatLog.length = 0; $('#task').value = '';
   logEntries.length = 0; questions.length = 0; qOpen = false; setTimeout(renderQuestions, 0); summaryText = ''; modHistory.length = 0;
   R.turn = 0; R.task = ''; R.queued = [[], []]; R.preapproved = []; R.lastFrom = null; R.introduced = [false, false];
-  R.seen = ['', '']; R.rebase = [true, true]; R.convIds = ['', ''];
+  R.seen = ['', '']; R.rebase = [true, true]; R.convIds = ['', '']; R.nums = [0, 0]; R.lastIn = [null, null]; R.remind = [false, false];
   R.ledger = []; R.inflight = null; R.known = [[], []]; R.held = []; R.blocker = '';
   updateControls();
   refreshSessionList();
@@ -2455,9 +2531,9 @@ function makeSessionId() {
 function startNewSession() { session = { id: makeSessionId(), created: new Date().toISOString() }; }
 function snapshot() {
   return {
-    id: session.id, created: session.created, updated: new Date().toISOString(), driveFolder: session.driveFolder || '', name: session.name || '',
+    id: session.id, created: session.created, updated: new Date().toISOString(), driveFolder: session.driveFolder || '', name: session.name || '', driveBacked: !!session.driveBacked,
     title: short(sessionTitle(), 90), task: R.task, urls: panes.map(curUrl), introduced: R.introduced, lastFrom: R.lastFrom, queued: R.queued, preapproved: R.preapproved, seen: R.seen,
-    ledger: R.ledger, inflight: R.inflight, known: R.known, held: R.held, blocker: R.blocker, keyVersion: KEY_VERSION, convIds: R.convIds,
+    ledger: R.ledger, inflight: R.inflight, known: R.known, held: R.held, blocker: R.blocker, keyVersion: KEY_VERSION, convIds: R.convIds, nums: R.nums, lastIn: R.lastIn, remind: R.remind, private: R.private,
     questions, summaryText, chatLog: chatLog.slice(-300), modHistory: modHistory.slice(-60),
     logEntries: logEntries.map((e) => ({ ...e, time: e.time instanceof Date ? e.time.toISOString() : e.time }))
   };
@@ -2493,7 +2569,7 @@ function updateSessionName() {
 }
 function applySession(j, loadUrls) {
   restoring = true;
-  session = { id: j.id, created: j.created, driveFolder: j.driveFolder || '', name: j.name || '' };
+  session = { id: j.id, created: j.created, driveFolder: j.driveFolder || '', name: j.name || '', driveBacked: !!j.driveBacked };
   R.task = j.task || ''; R.introduced = j.introduced || [false, false]; R.lastFrom = j.lastFrom ?? null;
   R.queued = j.queued || [[], []]; R.preapproved = j.preapproved || []; R.turn = 0; R.complete = [false, false];
   R.seen = j.seen || ['', ''];
@@ -2501,6 +2577,9 @@ function applySession(j, loadUrls) {
   R.rebase = [!R.known[0].length, !R.known[1].length]; // older sessions: start from what's on screen, never replay
   if ((j.keyVersion || 1) !== KEY_VERSION) R.rebase = [true, true]; // replies are read differently now: what's on screen counts as already handled
   R.convIds = j.convIds || ['', ''];
+  R.lastIn = j.lastIn || [null, null]; R.remind = j.remind || [false, false]; R.private = j.private || [false, false];
+  R.nums = j.nums || [0, 1].map((i) => Math.max(0, ...R.ledger.filter((e) => e.from === i).map((e) => parseInt(e.num, 10) || 0)));
+  panes.forEach((p) => p.showPriv && p.showPriv());
   const fl0 = inflight();
   if (fl0 && fl0.state === 'queued') fl0.state = 'uncertain'; // stopped mid-delivery: check before resending
   questions.length = 0; (j.questions || []).forEach((q) => questions.push(q));

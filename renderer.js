@@ -660,15 +660,16 @@ async function pressEnter(wv) {
   await wv.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
 }
 class PartialPaste extends Error { constructor(i) { super(`${label(i)}'s input box only took part of the message, so nothing was sent.`); } }
+class BoxNotEmpty extends Error { constructor(i) { super(`${label(i)}'s input box isn't empty (it may hold your own draft), so nothing was typed into it.`); } }
 // Text as the input box shows it, allowing only known editor changes: line endings and blank lines, non-breaking
 // spaces, runs of spaces, and list markers an editor may turn into bullets. Every other character must match.
 function boxCanon(t) {
+  // Allowed: line endings, non-breaking spaces, spaces at the END of a line, and blank lines between paragraphs.
+  // Kept exactly: indentation, numbering, bullets, punctuation and every other character.
   return String(t || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ')
-    .split('\n').map((l) => l.replace(/^[ \t]*(?:[-*•]|\d+[.)])[ \t]+/, '').trim()).filter(Boolean).join('\n')
-    .replace(/[ \t]+/g, ' ');
+    .split('\n').map((l) => l.replace(/[ \t]+$/, '')).join('\n').replace(/\n{2,}/g, '\n').replace(/^\n+|\n+$/g, '');
 }
 const boxHasAll = (box, text) => boxCanon(box) === boxCanon(text); // the whole message, exactly
-const boxIsOurPart = (box, text) => { const b = boxCanon(box); return !!b && boxCanon(text).startsWith(b); }; // a cut-off copy of ours
 async function typeAndSend(p, text, sendTries = 5, dest = '', single = false) {
   const a = adapterFor(p);
   if (!a || !a.input) throw new Error(`${p.label} isn't set up for this site. Click Teach.`);
@@ -676,7 +677,11 @@ async function typeAndSend(p, text, sendTries = 5, dest = '', single = false) {
   let pressed = false; // after a send press, a move might mean it already went to the old chat
   const sameChat = (pasted) => { if (movedFrom(p.i, dest, pressed) || R.private[p.i]) throw new DestChanged(p.i, pasted, pressed); };
   sameChat(false);
-  const f = await run(p, pgFocusInput, a.input, true);
+  const composer = () => run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
+  // The box must be empty before we type: anything in it (text or an attachment) may be Justin's, so never clear it
+  const before = (await composer()) || { chips: 0 };
+  if (norm(await run(p, pgInputText, a.input)) || before.chips) throw new BoxNotEmpty(p.i);
+  const f = await run(p, pgFocusInput, a.input, false);
   if (!f.ok) throw new Error(`${p.label}: ${f.error}`);
   await sleep(150);
   // Literal paste, aimed at this site's own input box
@@ -686,20 +691,17 @@ async function typeAndSend(p, text, sendTries = 5, dest = '', single = false) {
   if (!r.ok) throw new Error(`${p.label}: couldn't paste into the input box`);
   await sleep(600);
   sameChat(true);
-  // Never press send on a partial message: if the box didn't take all of it (and didn't turn it into an attachment), clear it and stop
+  // Never press send on anything but exactly our message. The box started empty, so a chip that appeared with our paste
+  // (and only one) is ours; otherwise the box must hold our whole text. On a mismatch nothing is touched or pressed.
   {
-    const c0 = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
-    if (!(c0 && c0.chips) && !boxHasAll(await run(p, pgInputText, a.input), text)) {
-      await sleep(900); // big pastes can take a moment to render
-      const c1b = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
-      const now = await run(p, pgInputText, a.input);
-      if (!(c1b && c1b.chips) && !boxHasAll(now, text)) {
-        sameChat(true);
-        // Clear it only when what's there is a cut-off copy of our own message; anything else is left exactly as it is
-        if (boxIsOurPart(now, text)) { try { await run(p, pgFocusInput, a.input, true); } catch {} }
-        throw new PartialPaste(p.i);
-      }
+    let ok = false;
+    for (let k = 0; k < 2 && !ok; k++) {
+      if (k) await sleep(900); // big pastes can take a moment to render
+      const c0 = (await composer()) || { chips: 0 };
+      const txt = await run(p, pgInputText, a.input);
+      ok = c0.chips ? c0.chips === 1 && !norm(txt) : boxHasAll(txt, text);
     }
+    if (!ok) { sameChat(true); throw new PartialPaste(p.i); }
   }
   let clicked = false;
   const comp = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
@@ -1111,8 +1113,10 @@ function replyOrigin(i, r) {
 // Every file we attached shows on the sent message itself?
 function filesSeen(e, r) {
   if (!e.fileCount) return true;
-  const files = String((r && r.userFiles) || '').toLowerCase();
-  return !!files && (e.fileNames || []).every((n) => n && files.includes(String(n).toLowerCase()));
+  const shown = String((r && r.userFiles) || '').toLowerCase().split(' | ');
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // each file's complete name must appear on an attachment element as a whole name ("old-plan.txt" isn't "plan.txt")
+  return (e.fileNames || []).length === e.fileCount && e.fileNames.every((n) => n && shown.some((t) => new RegExp(`(^|[\\s·|,])${esc(String(n).toLowerCase())}($|[\\s·|,])`).test(t.trim())));
 }
 // What the destination's own "sent" messages say about a delivery: 'match' (our message is there), 'other' (a NEW
 // message is there that isn't ours, e.g. Justin typed something), or 'none' (no new sent message / site can't show them).
@@ -1126,8 +1130,6 @@ function userEvidence(e, r) {
   // Files and long pastes show as chips, not text: only count them when the chip is ours (our file name, or the
   // site's pasted-text label right after we made one). A plain "Thanks" never counts.
   const low = ul.toLowerCase();
-  const files = String(r.userFiles || '').toLowerCase(); // names shown on the sent attachments themselves, not the message text
-  if (files && (e.fileNames || []).length && e.fileNames.every((n) => n && files.includes(String(n).toLowerCase()))) return 'match';
   // Our own chip: only with an attachment element in the ONE new sent message, in the same chat. Off until a live check
   // confirms the signal on ChatGPT and Claude (settings.chipProof); until then an ambiguous chip stays uncertain.
   if (settings.chipProof && e.chipped && r.userChip && r.userCount === e.base.userCount + 1 && destState(e.to, e.destId) === 'same') return 'match';
@@ -1351,9 +1353,11 @@ async function submit(e) {
     if (movedFrom(e.to, e.destId) || R.private[e.to]) throw new DestChanged(e.to);
     await sendOnly(e.to, e.out, e.files || [], undefined, e.destId);
   } catch (err) {
-    if (err instanceof PartialPaste) {
+    if (err instanceof PartialPaste || err instanceof BoxNotEmpty) {
       e.attempts--; await setState(e, 'captured'); // nothing was pressed; the full message is kept
-      block(`${label(e.to)}'s input box only took part of ${label(e.from)} RESPONSE ${e.num || '?'}, so I cleared it and sent nothing. The full message is kept: tell the moderator "resend" to try again, or send it yourself.`);
+      block(err instanceof BoxNotEmpty
+        ? `${label(e.to)}'s input box isn't empty (it may hold your own draft), so I didn't type ${label(e.from)} RESPONSE ${e.num || '?'} into it. Clear or send what's there, then tell the moderator "resend".`
+        : `${label(e.to)}'s input box only took part of ${label(e.from)} RESPONSE ${e.num || '?'} (or changed it), so I sent nothing and left the box as it is. Clear the box; the full message is kept: tell the moderator "resend".`);
       return;
     }
     if (!(err instanceof DestChanged)) throw err;
@@ -1425,7 +1429,7 @@ async function retryOnce(e, kind) {
     }
   } catch (err) {
     if (err instanceof DestChanged) { await destinationMoved(e, true, true); return; }
-    if (err instanceof PartialPaste) { block(`${label(e.to)} only took part of ${label(e.from)} RESPONSE ${e.num || '?'}, so nothing was sent on the retry. Look at ${label(e.to)}, then tell the moderator "resend".`); return; }
+    if (err instanceof PartialPaste || err instanceof BoxNotEmpty) { block(`${label(e.to)}'s input box didn't hold exactly ${label(e.from)} RESPONSE ${e.num || '?'}, so nothing was sent on the retry and the box was left as it is. Look at ${label(e.to)}, then tell the moderator "resend".`); return; }
     throw err;
   }
   const v = await verifySubmitted(e);

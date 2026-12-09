@@ -83,6 +83,7 @@ setInterval(() => document.querySelectorAll('.bot .foot').forEach((f) => { f.tex
 document.getElementById('send').onclick = send;
 box.addEventListener('input', () => {
   if (cfg.truncate && box.value.length > cfg.truncate) box.value = box.value.slice(0, cfg.truncate); // the box only takes part of a long message
+  if (cfg.mangle) { box.value = box.value.replace(/^    /gm, '').replace(/^2\. /m, '1. '); cfg.mangle = false; } // the box loses indentation / renumbers a list
   if (cfg.dropMiddle && box.value.length > 300) { box.value = box.value.slice(0, 100) + box.value.slice(160); cfg.dropMiddle = false; } // a clause goes missing in the middle
   if (cfg.navOnPaste && box.value) { history.pushState({}, '', cfg.navOnPaste); cfg.navOnPaste = null; if (cfg.navDraft != null) box.value = cfg.navDraft; return; } // Justin opens another chat mid-delivery (its box holds his own draft)
   if (cfg.chipOver && box.value.length > cfg.chipOver) makeChip(box.value);

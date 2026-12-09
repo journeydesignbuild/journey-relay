@@ -511,7 +511,7 @@ module.exports = (win, app) => {
       const a39b = await recv(0);
       check('39. Saved-but-never-sent delivery resumes once', ok39 && a39b === a39 + 1, JSON.stringify({ ok39, sent: a39b - a39 }));
 
-      const reset = async () => { await js(`(async () => { for (const i of [0, 1]) { const r = await readPane(i); if (r && r.key) knownAdd(i, r.key); } { const f = inflight(); if (f) await setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; R.waitingOn = null; R.private = [false, false]; panes.forEach((p) => p.showPriv()); setRelay(true); return true; })()`); await sleep(2500); };
+      const reset = async () => { for (const i of [0, 1]) await site(i, `box.value = ''; document.querySelectorAll('[data-testid=attachment-chip]').forEach((c) => c.remove()); chip = null; sendBtn().disabled = false; true`); await js(`(async () => { for (const i of [0, 1]) { const r = await readPane(i); if (r && r.key) knownAdd(i, r.key); } { const f = inflight(); if (f) await setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; R.waitingOn = null; R.private = [false, false]; panes.forEach((p) => p.showPriv()); setRelay(true); return true; })()`); await sleep(2500); };
 
       // ---- 40. Chat switched to Private while a delivery waits to be sent: nothing goes in, message held ----
       await reset();
@@ -704,8 +704,8 @@ module.exports = (win, app) => {
       const blk54 = await waitFor(`/only took part/.test(R.blocker)`, 60000);
       const e54 = await js(`JSON.stringify((({ state, out }) => ({ state, len: (out || '').length }))(R.ledger.find(e => e.from === 1 && e.aiNum === '541') || {}))`);
       const pr54 = await site(0, 'window.presses'); const box54 = await site(0, 'box.value'); const a54b = await recv(0);
-      await site(0, 'cfg.truncate = 0; true');
-      check('54. Partial long insertion: box cleared, no press, full message kept', blk54 && pr54 === 0 && !box54 && a54b === a54 && /"state":"captured"/.test(e54) && JSON.parse(e54).len > 800, JSON.stringify({ blk54, presses: pr54, box54: box54.slice(0, 20), e54 }));
+      await site(0, `cfg.truncate = 0; box.value = ''; true`);
+      check('54. Box holds only the start of our message (cut off, or a shorter draft): not pressed, not cleared, full message kept', blk54 && pr54 === 0 && box54.length === 300 && a54b === a54 && /"state":"captured"/.test(e54) && JSON.parse(e54).len > 800, JSON.stringify({ blk54, presses: pr54, boxLen: box54.length, e54 }));
 
       // ---- 55. During the wait, the box gets a draft that starts like our message but ends differently: left alone ----
       await reset();
@@ -755,6 +755,37 @@ module.exports = (win, app) => {
       await site(0, `post(protocol('591', 'See the attached plan.\\nFILE START: plan591.txt\\nhello from the plan\\nFILE END'))`);
       const ok59 = await waitFor(`(R.ledger.find(e => e.from === 0 && e.aiNum === '591') || {}).state === 'awaiting'`, 90000);
       check('59. File send with its attachment shown on the sent message: confirmed', ok59 && !(await js('R.blocker')), JSON.stringify({ ok59 }));
+
+      // ---- 60. The box drops indentation and renumbers a list: that's a different message, never sent ----
+      await reset();
+      const a60 = await recv(0);
+      await site(0, `cfg.mangle = true; window.presses = 0; true`);
+      await site(1, `post(protocol('601', 'Code and steps:\\ndef total(a, b):\\n    return a + b\\n1. Measure\\n2. Cut'))`);
+      const blk60 = await waitFor(`/only took part/.test(R.blocker)`, 60000);
+      const pr60 = await site(0, 'window.presses'); const box60 = await site(0, 'box.value'); const a60b = await recv(0);
+      const st60 = await js(`(R.ledger.find(e => e.from === 1 && e.aiNum === '601') || {}).state`);
+      await site(0, `box.value = ''; true`);
+      check('60. Indentation or numbering changed in the box: not sent, box left as it was', blk60 && pr60 === 0 && /return a \+ b/.test(box60) && !/    return/.test(box60) && a60b === a60 && st60 === 'captured', JSON.stringify({ blk60, presses: pr60, st60 }));
+
+      // ---- 61. Justin has a draft in the box when a delivery comes: nothing is typed over it ----
+      await reset();
+      const b61 = await recv(1);
+      await site(1, `box.value = 'Justin draft in progress'; window.presses = 0; true`);
+      await site(0, `post(protocol('611', 'Delivery while Justin has a draft'))`);
+      const blk61 = await waitFor(`/isn't empty/.test(R.blocker)`, 60000);
+      const box61 = await site(1, 'box.value'); const pr61 = await site(1, 'window.presses'); const b61b = await recv(1);
+      await site(1, `box.value = ''; true`);
+      check('61. Draft already in the box: not typed over, not cleared, not sent', blk61 && box61 === 'Justin draft in progress' && pr61 === 0 && b61b === b61, JSON.stringify({ blk61, box61, presses: pr61 }));
+
+      // ---- 62. A sent attachment with a similar name but different text: not our delivery ----
+      await reset();
+      await site(1, 'cfg.swallow = true; true');
+      await site(0, `post(protocol('621', 'See the attached plan.\\nFILE START: plan621.txt\\nhello from the plan\\nFILE END'))`);
+      const unc62 = await waitFor(`!!inflight() && inflight().aiNum === '621' && inflight().state === 'uncertain'`, 90000);
+      await site(1, `cfg.swallow = false; addUser('Here is an older version for comparison', ['old-plan621.txt']); true`);
+      const blk62 = await waitFor(`/can't match/.test(R.blocker)`, 40000);
+      const st62 = await js(`(R.ledger.find(e => e.from === 0 && e.aiNum === '621') || {}).state`);
+      check('62. Similar file name on a different message: not confirmed', unc62 && blk62 && st62 === 'uncertain', JSON.stringify({ unc62, blk62, st62 }));
 
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);

@@ -50,6 +50,7 @@ const R = {
   waitingOn: null,
   seen: ['', ''],          // last reply already handled in each pane (so old replies aren't re-sent)
   rebase: [false, false],  // pane switched to a different chat: re-read its starting point
+  convIds: ['', ''],       // the conversation each pane is in (site + chat id), for telling a real chat switch from a URL change
   lastSent: ['', ''],      // start of what we last pasted into each pane (ignore it if it shows up as a "reply")
   pending: null,           // legacy (manual Pass mode removed)
   ledger: [],              // delivery records (no message text once settled)
@@ -107,7 +108,17 @@ function pgRead(sel, busySel, userSel) {
   els = els.filter((e) => !e.closest('nav, aside, header, [role="navigation"]'));
   let last = els[els.length - 1];
   // Skip empty boxes at the end (feedback bars, placeholders) and read the last reply that has text
-  const txt = (el) => (el.innerText || '').trim() || (el.textContent || '').trim(); // textContent covers replies the page hasn't drawn (off-screen)
+  // Read only the message itself: page chrome inside the reply box (screen-reader labels like "Claude responded:",
+  // copy/feedback buttons, the collapsible thinking summary) is hidden for the moment of reading, by structure, not by text.
+  const CHROME = '.sr-only, [class~="sr-only"], button, [role="button"], [data-testid*="thinking" i], [class*="thinking" i]';
+  const txt = (el) => {
+    const hid = [];
+    try { for (const c of el.querySelectorAll(CHROME)) { if (!c.querySelector('pre, code, table, p, li')) { hid.push([c, c.style.getPropertyValue('display'), c.style.getPropertyPriority('display')]); c.style.setProperty('display', 'none', 'important'); } } } catch (e) {}
+    let t = '';
+    try { t = (el.innerText || '').trim() || (el.textContent || '').trim(); } // textContent covers replies the page hasn't drawn (off-screen)
+    finally { for (const [c, v, pr] of hid) { if (v) c.style.setProperty('display', v, pr); else c.style.removeProperty('display'); } }
+    return t;
+  };
   for (let k = els.length - 1; k >= 0; k--) { if (txt(els[k])) { last = els[k]; break; } }
   // Busy = a stop button next to the input box, or a streaming flag on the latest reply.
   // Stop buttons elsewhere (task trackers, side panels, voice) don't count.
@@ -455,7 +466,8 @@ window.api.onPaneEvent((d) => {
   else if (d.type === 'dom-ready') wv._emit('dom-ready', {});
   else if (d.type === 'console') wv._emit('console-message', { message: d.message });
   else if (d.type === 'fail') wv._emit('did-fail-load', { errorCode: d.code, errorDescription: d.desc, validatedURL: d.url });
-  else if (d.type === 'gone') wv._emit('render-process-gone', {});
+  else if (d.type === 'gone') wv._emit('render-process-gone', d);
+  else if (d.type === 'unresponsive' || d.type === 'responsive') wv._emit(d.type, d);
 });
 let panesHidden = false;
 function syncPaneBounds() {
@@ -498,7 +510,14 @@ function buildPanes(startUrls) {
     wv.addEventListener('did-navigate', () => refreshPane(p));
     wv.addEventListener('console-message', (e) => onConsole(p, e.message));
     wv.addEventListener('did-fail-load', (e) => { if (e.errorCode !== -3) recordError(`${label(i)} failed to load ${e.validatedURL}: ${e.errorDescription}`); });
-    wv.addEventListener('render-process-gone', () => recordError(`${label(i)} page crashed`));
+    wv.addEventListener('render-process-gone', (d = {}) => {
+      const fl = inflight();
+      const pend = fl && (fl.to === i || fl.from === i) && ACTIVE.includes(fl.state) ? ` · delivery ${fl.state}` : '';
+      recordError(`${label(i)} page crashed (${d.reason || 'unknown reason'}${d.exitCode !== '' && d.exitCode != null ? ', code ' + d.exitCode : ''}${d.freeMB ? ', ' + d.freeMB + ' MB free' : ''}${pend})`);
+      recordNav(i, `crashed: ${d.reason || '?'} ${d.exitCode ?? ''}`);
+    });
+    wv.addEventListener('unresponsive', () => recordNav(i, 'page stopped responding'));
+    wv.addEventListener('responsive', () => recordNav(i, 'page responding again'));
     $('.back', sec).onclick = () => { if (wv.canGoBack()) wv.goBack(); };
     $('.fwd', sec).onclick = () => { if (wv.canGoForward()) wv.goForward(); };
     $('.reload', sec).onclick = () => wv.reload();
@@ -521,15 +540,25 @@ function buildPanes(startUrls) {
 }
 const chatPath = (u) => { try { const x = new URL(u); return x.host + x.pathname; } catch { return ''; } };
 // The conversation itself, ignoring project slugs and other URL decoration ChatGPT/Claude add or drop
-const chatId = (u) => { const m = /\/(?:c|chat|app)\/([0-9a-f]{8}-[0-9a-f-]{8,}|[A-Za-z0-9_-]{12,})/i.exec(String(u || '')); return m ? m[1].toLowerCase() : ''; };
+// ChatGPT: /c/<id>, also inside GPTs and Projects (/g/<gpt-or-project>/c/<id>). Claude: /chat/<id> (Project chats use the same).
+// A URL with no chat id (a Project's home page, a brand-new chat) is "unverified": it never counts as a different chat by itself.
+const chatId = (u) => {
+  let x; try { x = new URL(String(u || '')); } catch { return ''; }
+  const h = x.hostname.replace(/^www\./, ''), path = x.pathname;
+  let m = null;
+  if (/(^|\.)chatgpt\.com$|(^|\.)chat\.openai\.com$/.test(h)) m = /\/c\/([0-9a-f]{8}-[0-9a-f-]{8,}|[A-Za-z0-9_-]{12,})(?:\/|$)/i.exec(path);
+  else if (/(^|\.)claude\.ai$/.test(h)) m = /\/chat\/([0-9a-f]{8}-[0-9a-f-]{8,}|[A-Za-z0-9_-]{12,})(?:\/|$)/i.exec(path);
+  else m = /\/(?:c|chat|app)\/([0-9a-f]{8}-[0-9a-f-]{8,}|[A-Za-z0-9_-]{12,})(?:\/|$)/i.exec(path);
+  return m ? m[1].toLowerCase() : '';
+};
 function refreshPane(p) {
   const u = curUrl(p);
   const path = chatPath(u);
   // moved from one chat to a different one (not a brand-new chat getting its first URL)
   // Only a move from one conversation to a DIFFERENT conversation counts (same chat id = same chat, whatever the URL says)
   const id = chatId(u);
-  if (p.lastChatId && id && id !== p.lastChatId) paneChatChanged(p.i);
-  if (id) p.lastChatId = id;
+  if (p.lastChatId && id && id !== p.lastChatId) paneChatChanged(p.i, p.lastChatId, id);
+  if (id) { p.lastChatId = id; R.convIds[p.i] = convKey(p.i); }
   if (R.task) autosave();
   if (document.activeElement !== p.url) p.url.value = u;
   const a = adapterFor(p);
@@ -585,7 +614,10 @@ async function testPane(p) {
   if (!a) { note(`${p.label}: this site isn't set up. Click Teach.`, true); return; }
   try {
     const r = await run(p, pgCheck, a.input, a.reply);
-    note(`${p.label} test: input box ${r.input ? 'found ✓' : 'NOT found ✗'} · ${r.count} repl${r.count === 1 ? 'y' : 'ies'} · latest: “${short(r.latest, 80)}”`, !r.input || !r.count);
+    const rd = await readPane(p.i); // what the relay itself reads (with the backup setup), not just the first selector
+    const latest = (rd && rd.text) || r.latest;
+    const count = Math.max(r.count, rd ? rd.count : 0);
+    note(`${p.label} test: input box ${r.input ? 'found ✓' : 'NOT found ✗'} · ${count} repl${count === 1 ? 'y' : 'ies'} · latest: “${short(latest, 80)}”`, !r.input || !count);
   } catch (e) { note(`${p.label} test failed: ${e.message}`, true); }
 }
 
@@ -595,26 +627,31 @@ async function pressEnter(wv) {
   await wv.sendInputEvent({ type: 'char', keyCode: '\r' });
   await wv.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
 }
-async function typeAndSend(p, text, sendTries = 5) {
+async function typeAndSend(p, text, sendTries = 5, dest = '') {
   const a = adapterFor(p);
   if (!a || !a.input) throw new Error(`${p.label} isn't set up for this site. Click Teach.`);
+  // A delivery is aimed at one conversation: if the pane is now showing a different chat, stop before touching it
+  const sameChat = (pasted) => { if (movedFrom(p.i, dest)) throw new DestChanged(p.i, pasted); };
+  sameChat(false);
   const f = await run(p, pgFocusInput, a.input, true);
   if (!f.ok) throw new Error(`${p.label}: ${f.error}`);
   await sleep(150);
   // Literal paste, aimed at this site's own input box
-  const r0 = await run(p, pgRead, a.reply, a.busy || '', a.user || '');
+  const r0 = await readPane(p.i);
+  sameChat(false);
   const r = await run(p, pgPaste, a.input, text);
   if (!r.ok) throw new Error(`${p.label}: couldn't paste into the input box`);
   await sleep(600);
+  sameChat(true);
   let clicked = false;
   const comp = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
   if (comp && comp.chips) { sendTries = Math.max(sendTries, 40); setPhase(`${p.label} turned the long text into an attachment; waiting for it to load before sending`); }
-  if (a.send) for (let k = 0; k < sendTries && !clicked; k++) { clicked = await run(p, pgClickSend, a.send); if (!clicked) await sleep(500); }
-  if (!clicked) { p.wv.focus(); await run(p, pgFocusInput, a.input, false); await pressEnter(p.wv); }
+  if (a.send) for (let k = 0; k < sendTries && !clicked; k++) { sameChat(true); clicked = await run(p, pgClickSend, a.send); if (!clicked) await sleep(500); }
+  if (!clicked) { sameChat(true); p.wv.focus(); await run(p, pgFocusInput, a.input, false); await pressEnter(p.wv); }
   await sleep(1200);
   await sleep(lagGuard(p));
   const c1 = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
-  if (clicked === 'other' || (c1 && c1.chips)) await pushSend(p, text, r0 ? r0.userCount : -1); // a real button or Enter: trust it (reconcile checks later)
+  if (clicked === 'other' || (c1 && c1.chips)) { sameChat(true); await pushSend(p, text, r0 ? r0.userCount : -1); } // a real button or Enter: trust it (reconcile checks later)
   if (document.hasFocus() && document.activeElement && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)) window.api.hostFocus(); // give typing back to you (only in the window you're using)
   return { clicked };
 }
@@ -664,7 +701,8 @@ async function waitForReply(p, before, sent, abortable) {
     if (Date.now() - t0 > limitMin * 60000) throw new Error(`${p.label} didn't finish replying within ${limitMin} min.`);
     await sleep(800);
     let r;
-    try { r = await run(p, pgRead, a.reply, a.busy || ''); } catch { continue; }
+    try { r = await readPane(p.i); } catch { continue; }
+    if (!r) continue;
     const t = r.text || '';
     const fresh = t && (r.count > before.count || t !== before.text) && !(sentHead && norm(t).startsWith(sentHead));
     if (!fresh || r.busy) { last = null; continue; }
@@ -674,17 +712,16 @@ async function waitForReply(p, before, sent, abortable) {
   }
 }
 async function readLatest(i) {
-  const p = panes[i]; const a = adapterFor(p);
-  if (!a) return '';
-  const r = await run(p, pgRead, a.reply, '');
-  return r.text || '';
+  const r = await readPane(i);
+  return (r && r.text) || '';
 }
 async function sendAndWait(i, text, abortable = true, files = []) {
   const p = panes[i]; const a = adapterFor(p);
   if (!a) throw new Error(`${p.label} isn't set up for this site. Click Teach.`);
-  const before = await run(p, pgRead, a.reply, a.busy || '');
+  const before = (await readPane(i)) || { count: 0, text: '' };
   setPhase(`Sending to ${p.label}`);
   for (const f of files) {
+    sameChat();
     const r = await run(p, pgAttach, f.name, f.content, mimeFor(f.name));
     if (!r.ok) throw new Error(`${p.label}: couldn't attach ${f.name} (${r.error})`);
     await sleep(2500); // let the site finish uploading
@@ -821,14 +858,25 @@ function setRelay(on, why) {
 
 // Watch both panes; relay any reply that's finished and new
 // Called when a pane moves to a different chat: start fresh there; anything in flight with that chat is cancelled
-function paneChatChanged(i) {
+function paneChatChanged(i, fromId = '', toId = '') {
   R.rebase[i] = true;
-  R.introduced[i] = false;
+  R.introduced[i] = false; // the new chat hasn't seen the relay rules
   stab[i] = null;
+  recordNav(i, `moved to a different chat (${fromId.slice(0, 8)}… → ${toId.slice(0, 8)}…)`);
   const fl = inflight();
-  if (fl && (fl.to === i || fl.from === i)) { setState(fl, 'cancelled'); R.inflight = null; note(`${label(i)} switched to a different chat, so the delivery in progress was cancelled.`, true); }
+  if (fl && fl.to === i && ACTIVE.includes(fl.state)) {
+    if (fl.state === 'awaiting') { // already delivered to the old chat: its answer will come there, not here
+      setState(fl, 'cancelled', { cancelWhy: 'destination chat changed after delivery' }); R.inflight = null;
+      note(`${label(i)} moved to a different chat. ${label(fl.from)} RESPONSE ${fl.num || '?'} was delivered to the old chat, so its answer will be there. To continue here, ask the moderator to send ${label(fl.from)}'s latest reply to this chat.`, true);
+    } // queued/uncertain: the send itself notices the move and holds the message (destinationMoved)
+  } else if (fl && fl.from === i) {
+    note(`${label(i)} moved to a different chat. The delivery from it to ${label(fl.to)} carries on.`);
+  }
   autosave();
 }
+// Navigation and crash history for the debug report
+const navLog = [];
+function recordNav(i, what) { navLog.push(`${new Date().toLocaleTimeString()}  ${label(i)} ${what}`); if (navLog.length > 30) navLog.shift(); }
 
 // ================= Delivery ledger =================
 // Every relayed message gets a durable identity (conversation + site message id + hash of its canonical text).
@@ -851,6 +899,9 @@ function hashText(str) { // cyrb53: fast, stable, good enough to tell messages a
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
 }
+// Has pane i left the chat a delivery was aimed at? A delivery aimed at a chat with no id yet (brand-new chat) never counts as moved.
+const movedFrom = (i, destId) => !!destId && chatId(curUrl(panes[i])) !== destId;
+const KEY_VERSION = 2; // bump whenever reading/canonicalising changes the text a message hashes to
 const msgKey = (raw) => (raw ? hashText(norm(canonicalText(raw))) : '');
 const convKey = (i) => chatId(curUrl(panes[i])) || chatPath(curUrl(panes[i])) || `pane${i + 1}`;
 const nowIso = () => new Date().toISOString();
@@ -863,14 +914,21 @@ const ACTIVE = ['queued', 'uncertain', 'awaiting'];
 async function saveNow() {
   clearTimeout(saveTimer);
   if (!session) startNewSession();
-  try { await window.api.saveSession(snapshot()); } catch {}
+  try {
+    if (window.__jpFailSave) throw new Error('test: save disabled');
+    const r = await window.api.saveSession(snapshot());
+    if (r === false || (r && r.error)) throw new Error((r && r.error) || 'not saved');
+    if (r && r.where === 'local' && !saveNow.warned) { saveNow.warned = true; note(`Couldn't save the session to Google Drive (${r.driveError || 'error'}), so it was saved on this computer instead.`, true); }
+    if (r && r.where === 'drive') saveNow.warned = false;
+    return true;
+  } catch (e) { recordError('Session save failed: ' + e.message); return false; }
 }
 function setState(e, st, extra = {}) {
   lastActivity = Date.now();
   e.state = st;
   e[st + 'At'] = nowIso();
   Object.assign(e, extra);
-  if (!ACTIVE.includes(st)) { delete e.files; R.ledger.slice(0, -8).forEach((o) => { delete o.out; }); } // keep the session file lean once a delivery is settled
+  if (!ACTIVE.includes(st)) { delete e.files; delete e.src; R.ledger.slice(0, -8).forEach((o) => { delete o.out; }); } // keep the session file lean once a delivery is settled
   refreshDelivery();
   return saveNow(); // durable before the next step touches a site
 }
@@ -927,6 +985,18 @@ const headMatches = (e, r) => {
   return a.length >= 20 && (b.startsWith(a) || a.startsWith(b));
 };
 
+// What the destination's own "sent" messages say about a delivery: 'match' (our message is there), 'other' (a NEW
+// message is there that isn't ours, e.g. Justin typed something), or 'none' (no new sent message / site can't show them).
+function userEvidence(e, r) {
+  if (!r || r.userCount < 0) return 'none';
+  const changed = r.userCount > e.base.userCount || (e.base.userLast !== undefined && !!r.userLast && r.userLast !== e.base.userLast);
+  if (!changed) return 'none';
+  if (headMatches(e, r)) return 'match';
+  const ul = norm(r.userLast || '');
+  if (ul && (hashText(ul.slice(0, 120)) === e.headHash || norm(e.out || '').startsWith(ul.slice(0, 60)))) return 'match';
+  if (!ul || ul.length < 30 || e.fileCount) return 'match'; // long pastes and files show as a short chip label ("Pasted text"), not the text
+  return 'other';
+}
 async function tickOnce() {
   const stableMs = Math.max(3, settings.stableSec || 2) * 1000;
   const fallbackMs = (settings.fallbackSec || 90) * 1000;
@@ -1050,7 +1120,7 @@ async function route(i, text, key, opts = {}) {
       if (R.turn >= maxTurns()) { holdMessage(i, text, key, p.num, `max turns (${maxTurns()}) reached`); setRelay(false, `Reached ${maxTurns()} turns. Relay off. The last message is held: turn the relay on and ask the moderator to send it.`); summarizeSoon(); return; }
       if ($('#pauseOnQ').checked && questions.length > qBefore) { holdMessage(i, text, key, p.num, 'waiting for your answer'); setRelay(false, 'Relay off so you can answer the question. The message is held and goes out (with your answer) when you ask the moderator to send it.'); return; }
     }
-    await deliver(i, p, key);
+    await deliver(i, p, key, text);
   } catch (e) {
     note('Error: ' + e.message, true);
     if (R.on) setRelay(false, 'Relay off because of the error above. Fix it and turn the relay back on.');
@@ -1061,7 +1131,7 @@ async function route(i, text, key, opts = {}) {
   }
 }
 
-async function deliver(i, p, key) {
+async function deliver(i, p, key, src = '') {
   const to = 1 - i;
   const hop = hopContent(p);
   let out = hop.text;
@@ -1071,11 +1141,11 @@ async function deliver(i, p, key) {
   out += reminder(to);
   const base = await readPane(to);
   const e = {
-    id: `${convKey(i)}|${key}`, from: i, to, conv: convKey(i), dest: convKey(to), hash: key, num: p.num || '',
+    id: `${convKey(i)}|${key}`, from: i, to, conv: convKey(i), dest: convKey(to), destId: chatId(curUrl(panes[to])), hash: key, num: p.num || '',
     state: 'captured', capturedAt: nowIso(), attempts: 0, answers, introduces: !R.introduced[to],
-    base: { count: base ? base.count : 0, id: base ? base.id : '', hash: base ? base.key : '', userCount: base ? base.userCount : -1 },
+    base: { count: base ? base.count : 0, id: base ? base.id : '', hash: base ? base.key : '', userCount: base ? base.userCount : -1, userLast: base ? base.userLast || '' : '' },
     headHash: hashText(norm(out).slice(0, 120)),
-    out, files: hop.files.map((f) => ({ name: f.name, content: f.content })), fileCount: hop.files.length
+    out, src, files: hop.files.map((f) => ({ name: f.name, content: f.content })), fileCount: hop.files.length
   };
   R.ledger.push(e);
   if (R.ledger.length > 150) R.ledger.splice(0, R.ledger.length - 150);
@@ -1083,11 +1153,37 @@ async function deliver(i, p, key) {
   await submit(e);
 }
 
+class DestChanged extends Error { constructor(i, pasted = false) { super(`${label(i)} moved to a different chat`); this.pasted = pasted; } }
+// The destination pane moved to a different conversation while a delivery was in progress. Nothing goes into the
+// new chat on its own: the message is kept (held) for Justin, and the delivery is closed against the original chat.
+async function destinationMoved(e, pasted, maybeSent = false) {
+  const src = e.src || '';
+  await setState(e, 'cancelled', { cancelWhy: 'destination chat changed' });
+  if (R.inflight === e.id) R.inflight = null;
+  if (pasted) { const p = panes[e.to]; const a = adapterFor(p); try { if (a) await run(p, pgFocusInput, a.input, true); } catch {} }
+  const why = maybeSent
+    ? `${label(e.to)} moved to a different chat before I could confirm it arrived in the old one. Check the old chat; if it isn't there, ask the moderator to send it to the new chat`
+    : `${label(e.to)} moved to a different chat before it was sent. Ask the moderator to send it to the new chat`;
+  if (src) holdMessage(e.from, src, e.hash, e.num, why);
+  else note(`${label(e.to)} moved to a different chat, so ${label(e.from)} RESPONSE ${e.num || '?'} wasn't sent there. Ask the moderator to send ${label(e.from)}'s latest reply again.`, true);
+}
 // Paste + send, then confirm it was actually submitted (a new user message appeared, or the box emptied)
 async function submit(e) {
-  await setState(e, 'queued');
+  // The delivery record must be on disk before anything is pasted: otherwise a crash could double-send
+  if (!(await setState(e, 'queued'))) {
+    await setState(e, 'captured');
+    block(`couldn't save the delivery record, so ${label(e.from)} RESPONSE ${e.num || '?'} was NOT sent to ${label(e.to)}. Check the Google Drive folder in Settings, then turn the relay back on.`);
+    return;
+  }
   e.attempts++;
-  await sendOnly(e.to, e.out, e.files || []);
+  try {
+    if (movedFrom(e.to, e.destId)) throw new DestChanged(e.to);
+    await sendOnly(e.to, e.out, e.files || [], undefined, e.destId);
+  } catch (err) {
+    if (!(err instanceof DestChanged)) throw err;
+    await destinationMoved(e, err.pasted);
+    return;
+  }
   const v = await verifySubmitted(e);
   if (v === 'yes') await markSubmitted(e);
   else if (v === 'stuck') { await setState(e, 'uncertain'); block(`${label(e.from)} RESPONSE ${e.num || '?'} is still sitting in ${label(e.to)}'s input box (as text or an attachment) and wasn't sent. Press send in ${label(e.to)}, then tell the moderator "it arrived". Or remove it and say "resend".`); }
@@ -1098,14 +1194,16 @@ async function verifySubmitted(e) {
   let stuck = false;
   for (let k = 0; k < 40; k++) {
     await sleep(750);
+    if (movedFrom(e.to, e.destId)) return 'unknown'; // reconcile holds it: only the original chat can confirm
     const c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
     stuck = !!(c && c.chips);
     if (stuck) { if (k % 4 === 3) await pushSend(p, e.out, e.base.userCount); continue; } // attachment still in the box: not sent yet
     if (k >= 8) break;
     const r = await readPane(e.to);
     if (!r) continue;
-    if (r.userCount >= 0 && r.userCount > e.base.userCount) return 'yes';
-    if (headMatches(e, r)) return 'yes';
+    const ev = userEvidence(e, r);
+    if (ev === 'match') return 'yes';
+    if (ev === 'other') continue; // a different message appeared: let reconcile sort it out, never assume it was ours
     if (r.count > e.base.count || r.busy) return 'yes'; // the AI already started answering
     if (r.userCount < 0) { const left = norm(await run(p, pgInputText, a.input)); if (!left) return 'yes'; }
   }
@@ -1124,6 +1222,8 @@ async function markSubmitted(e) {
 async function reconcile(e, r) {
   const p = panes[e.to]; const a = adapterFor(p);
   if (!a) return;
+  // Only the original chat can say whether it arrived: never resend into a different conversation
+  if (movedFrom(e.to, e.destId)) { await destinationMoved(e, false, true); return; }
   if (!r) { try { r = await readPane(e.to); } catch { return; } }
   if (!r) return;
   const comp = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
@@ -1133,13 +1233,14 @@ async function reconcile(e, r) {
     block(`${label(e.from)} RESPONSE ${e.num || '?'} is still sitting in ${label(e.to)}'s input box as an attachment and wasn't sent. Press send in ${label(e.to)}, then tell the moderator "it arrived". Or remove it and say "resend".`);
     return;
   }
-  if (isNewReplyFor(e, r) || r.count > e.base.count || r.busy || headMatches(e, r)) { await markSubmitted(e); note(`Checked ${label(e.to)}: the message had arrived. Not resending.`); return; }
-  if (r.userCount >= 0 && r.userCount > e.base.userCount) {
-    const matches = !r.userLast || hashText(norm(r.userLast).slice(0, 120)) === e.headHash || norm(e.out || '').startsWith(norm(r.userLast).slice(0, 60));
-    if (matches || !e.out) { await markSubmitted(e); note(`Checked ${label(e.to)}: the message had arrived. Not resending.`); return; }
+  // The destination's sent messages come first: an unrelated new message (Justin typing there) must not count as ours,
+  // even though the AI is now busy answering it
+  const ev = e.out ? userEvidence(e, r) : (r.userCount > e.base.userCount ? 'match' : 'none');
+  if (ev === 'other') {
     block(`${label(e.to)} shows a new message I can't match to ${label(e.from)} RESPONSE ${e.num || '?'}. Look at ${label(e.to)} and tell the moderator "it arrived" or "resend".`);
     return;
   }
+  if (ev === 'match' || isNewReplyFor(e, r) || r.count > e.base.count || r.busy || headMatches(e, r)) { await markSubmitted(e); note(`Checked ${label(e.to)}: the message had arrived. Not resending.`); return; }
   // Give a slow site time to show the message before judging, so we never press send on something already submitted
   if (Date.now() - new Date(e.queuedAt).getTime() < 15000) { setPhase(`Checking whether ${label(e.to)} received it…`); return; }
   // Not there. If the text is still sitting in the box, it was never submitted: press send.
@@ -1156,13 +1257,15 @@ async function reconcile(e, r) {
 }
 
 // Paste text (and attach files) into pane i and click send. Waits until that AI is idle first.
-async function sendOnly(i, text, files = [], maxWaitMs) {
+async function sendOnly(i, text, files = [], maxWaitMs, dest = '') {
   const p = panes[i]; const a = adapterFor(p);
   if (!a) throw new Error(`${p.label} isn't set up for this site. Click Teach.`);
   const limit = Date.now() + (maxWaitMs || (settings.timeoutMin || 60) * 60000);
+  const sameChat = () => { if (movedFrom(i, dest)) throw new DestChanged(i); };
   for (;;) {
-    const r = await run(p, pgRead, a.reply, a.busy || '', a.user || '');
-    if (!r.busy) break;
+    sameChat();
+    const r = await readPane(i);
+    if (!r || !r.busy) break;
     if (Date.now() > limit) throw new Error(`${p.label} was still busy, so nothing was sent.`);
     setPhase(`Waiting for ${p.label} to finish before sending`);
     await sleep(1500);
@@ -1173,8 +1276,9 @@ async function sendOnly(i, text, files = [], maxWaitMs) {
     if (!r.ok) throw new Error(`${p.label}: couldn't attach ${f.name} (${r.error})`);
     await sleep(2500);
   }
+  sameChat();
   R.lastSent[i] = norm(text).slice(0, 60);
-  return typeAndSend(p, text, files.length ? 40 : 5);
+  return typeAndSend(p, text, files.length ? 40 : 5, dest);
 }
 
 // Compact delivery status under Start/Stop
@@ -2214,7 +2318,7 @@ function newSession() {
   session = null; chatLog.length = 0; $('#task').value = '';
   logEntries.length = 0; questions.length = 0; qOpen = false; setTimeout(renderQuestions, 0); summaryText = ''; modHistory.length = 0;
   R.turn = 0; R.task = ''; R.queued = [[], []]; R.preapproved = []; R.lastFrom = null; R.introduced = [false, false];
-  R.seen = ['', '']; R.rebase = [true, true];
+  R.seen = ['', '']; R.rebase = [true, true]; R.convIds = ['', ''];
   R.ledger = []; R.inflight = null; R.known = [[], []]; R.held = []; R.blocker = '';
   updateControls();
   refreshSessionList();
@@ -2257,6 +2361,8 @@ Safe for Justin to type in the chats: ${isBusy() ? 'NO (an AI is working or the 
   lines.push(`Questions: ${questions.length} (${liveQuestions().length} open) · queued answers: AI 1 ${R.queued[0].length}, AI 2 ${R.queued[1].length}`);
   lines.push(`Settings: stable ${settings.stableSec}s · no-marker ${settings.fallbackSec}s · timeout ${settings.timeoutMin}m · API key ${settings.apiKey ? 'set' : 'MISSING'} · models ${settings.modModel} / ${settings.sumModel}`);
   lines.push('', 'Recent errors:', ...(errors.length ? errors.slice(-20) : ['(none)']));
+  lines.push('', 'Chat moves, crashes and freezes:', ...(navLog.length ? navLog.slice(-15) : ['(none)']));
+  lines.push('', 'Conversations: ' + [0, 1].map((i) => `${label(i)} ${chatId(curUrl(panes[i])) || '(no chat id yet)'}`).join(' · '));
   lines.push('', 'Last log entries:', ...logEntries.slice(-8).map((e) => `  ${e.kind} · ${e.who}${e.to ? ' → ' + e.to : ''}: ${short(e.text, 160)}`));
   return lines.join('\n');
 }
@@ -2298,7 +2404,7 @@ function snapshot() {
   return {
     id: session.id, created: session.created, updated: new Date().toISOString(), driveFolder: session.driveFolder || '', name: session.name || '',
     title: short(sessionTitle(), 90), task: R.task, urls: panes.map(curUrl), introduced: R.introduced, lastFrom: R.lastFrom, queued: R.queued, preapproved: R.preapproved, seen: R.seen,
-    ledger: R.ledger, inflight: R.inflight, known: R.known, held: R.held, blocker: R.blocker,
+    ledger: R.ledger, inflight: R.inflight, known: R.known, held: R.held, blocker: R.blocker, keyVersion: KEY_VERSION, convIds: R.convIds,
     questions, summaryText, chatLog: chatLog.slice(-300), modHistory: modHistory.slice(-60),
     logEntries: logEntries.map((e) => ({ ...e, time: e.time instanceof Date ? e.time.toISOString() : e.time }))
   };
@@ -2340,6 +2446,8 @@ function applySession(j, loadUrls) {
   R.seen = j.seen || ['', ''];
   R.ledger = j.ledger || []; R.inflight = j.inflight || null; R.known = j.known || [[], []]; R.held = j.held || []; R.blocker = j.blocker || '';
   R.rebase = [!R.known[0].length, !R.known[1].length]; // older sessions: start from what's on screen, never replay
+  if ((j.keyVersion || 1) !== KEY_VERSION) R.rebase = [true, true]; // replies are read differently now: what's on screen counts as already handled
+  R.convIds = j.convIds || ['', ''];
   const fl0 = inflight();
   if (fl0 && fl0.state === 'queued') fl0.state = 'uncertain'; // stopped mid-delivery: check before resending
   questions.length = 0; (j.questions || []).forEach((q) => questions.push(q));

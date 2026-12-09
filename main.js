@@ -220,7 +220,12 @@ function setupPanes(win) {
     wc.on('did-navigate-in-page', nav);
     wc.on('console-message', (e, _level, message) => send('console', { message: message ?? e.message }));
     wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => { if (isMainFrame) send('fail', { code, desc, url }); });
-    wc.on('render-process-gone', () => send('gone'));
+    wc.on('render-process-gone', (_e, d = {}) => {
+      let mem = 0; try { mem = Math.round(process.getSystemMemoryInfo().free / 1024); } catch {}
+      send('gone', { reason: d.reason || '', exitCode: d.exitCode ?? '', freeMB: mem, url: wc.getURL() });
+    });
+    wc.on('unresponsive', () => send('unresponsive', { url: wc.getURL() }));
+    wc.on('responsive', () => send('responsive'));
     wc.setWindowOpenHandler(() => ({ action: 'allow' })); // sign-in popups
     return v;
   });
@@ -468,13 +473,19 @@ ipcMain.handle('sessions:save', (_e, obj) => {
   if (!obj || !safeId(obj.id)) return false;
   obj.activeOn = { host: os.hostname(), at: new Date().toISOString() };
   const data = JSON.stringify(obj);
-  for (const dir of [driveSessionsDir() || localSessionsDir()]) {
+  const write = (dir) => {
     fs.mkdirSync(dir, { recursive: true });
     const f = path.join(dir, safeId(obj.id) + '.json');
     fs.writeFileSync(f + '.tmp', data);
     fs.renameSync(f + '.tmp', f);
-  }
-  return true;
+  };
+  // Google Drive first; if Drive can't be written (offline, still syncing, locked), keep it on this computer so
+  // the delivery record is never lost. Only when both fail does the relay stop before sending.
+  const drive = driveSessionsDir();
+  let driveError = '';
+  if (drive) { try { write(drive); return { ok: true, where: 'drive' }; } catch (e) { driveError = e.code || e.message; } }
+  try { write(localSessionsDir()); return { ok: true, where: drive ? 'local' : 'computer', driveError }; }
+  catch (e) { return { ok: false, error: `${driveError ? 'Drive: ' + driveError + '; ' : ''}this computer: ${e.code || e.message}` }; }
 });
 ipcMain.handle('app:host', () => os.hostname());
 

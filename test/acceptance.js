@@ -364,6 +364,68 @@ module.exports = (win, app) => {
       await js(`window.api.driveSet('/tmp/fakedrive/My Drive')`);
       check('27. Picking the Journey Relay folder itself uses the folder above it', d27 === '/tmp/fakedrive2/My Drive', `root ${d27}`);
 
+      // ---- 28. Same chat, new URL (ChatGPT Project route): the delivery carries on ----
+      await js(`R.held = []; R.blocker = ''; R.waitingOn = null; { const f = inflight(); if (f) setState(f, 'completed'); } R.inflight = null; setRelay(true); true`);
+      await sleep(2000);
+      await site(0, `history.pushState({}, '', '/c/aaaa1111bbbb2222'); true`);
+      await sleep(1500);
+      await site(1, `post(protocol('281', 'Same chat test from BETA'))`);
+      const ok28a = await waitFor('!!inflight() && inflight().to === 0 && inflight().state === "awaiting"', 40000);
+      await site(0, `history.pushState({}, '', '/g/g-p-proj/c/aaaa1111bbbb2222'); true`);
+      await sleep(2500);
+      const still28 = await js('!!inflight() && inflight().to === 0 && inflight().state === "awaiting"');
+      await site(0, `post(protocol('282', 'ALPHA answers the same-chat test'))`);
+      const done28 = await waitFor(`R.ledger.some(e => e.from === 0 && e.num === '282')`, 40000);
+      check('28. URL change inside the same chat does not cancel the delivery', ok28a && still28 && done28, JSON.stringify({ ok28a, still28, done28 }));
+
+      // ---- 29. Justin opens a different chat between paste and send: nothing goes into the new chat, message held ----
+      await sleep(3000);
+      await js(`{ const f = inflight(); if (f) setState(f, 'completed'); } R.inflight = null; R.held = []; R.blocker = ''; setRelay(true); true`);
+      await sleep(2000);
+      const a29 = await recv(0);
+      await site(0, `cfg.navOnPaste = '/c/zzzz9999yyyy8888'; true`);
+      await site(1, `post(protocol('291', 'Switch test from BETA'))`);
+      const held29 = await waitFor('R.held.some(h => /moved to a different chat/.test(h.why))', 40000);
+      await sleep(2000);
+      const a29b = await recv(0);
+      const box29 = await site(0, 'box.value');
+      const st29 = await js(`(R.ledger.find(e => e.from === 1 && e.num === '291') || {}).state`);
+      check('29. Chat switched between paste and send: not sent, box cleared, message held', held29 && a29b === a29 && !box29 && st29 === 'cancelled', JSON.stringify({ held29, sent: a29b - a29, box29, st29 }));
+
+      // ---- 30. Uncertain delivery + an unrelated message typed into the destination: not mistaken for ours ----
+      await js(`R.held = []; R.blocker = ''; R.inflight = null; setRelay(true); true`);
+      await sleep(2000);
+      await site(1, 'cfg.swallow = true; true');
+      await site(0, `post(protocol('301', 'Reconcile test from ALPHA'))`);
+      const unc30 = await waitFor('!!inflight() && inflight().to === 1 && inflight().state === "uncertain"', 60000);
+      await site(1, `cfg.swallow = false; addUser('Justin typing an unrelated question straight into this chat, nothing to do with the relay'); post('Answering Justin directly about something else entirely.'); true`);
+      const blk30 = await waitFor(`/can't match/.test(R.blocker)`, 40000);
+      const st30 = await js(`(R.ledger.find(e => e.from === 0 && e.num === '301') || {}).state`);
+      check('30. Unrelated message during reconciliation is not taken as delivered', unc30 && blk30 && st30 !== 'awaiting' && st30 !== 'completed', JSON.stringify({ unc30, blk30, st30 }));
+
+      // ---- 31. The delivery record can't be saved: nothing is pasted ----
+      await sleep(3000);
+      await js(`{ const f = inflight(); if (f) setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; setRelay(true); true`);
+      await sleep(2500);
+      const b31 = await recv(1);
+      await js('window.__jpFailSave = true; true');
+      await site(0, `post(protocol('311', 'Save failure test from ALPHA'))`);
+      const blk31 = await waitFor(`/couldn't save the delivery record/.test(R.blocker)`, 40000);
+      await js('window.__jpFailSave = false; true');
+      await sleep(2500);
+      const b31b = await recv(1);
+      check('31. Failed pre-send save: relay stops before touching the chat', blk31 && b31b === b31, JSON.stringify({ blk31, sent: b31b - b31 }));
+
+      // ---- 32. Page chrome inside a reply (screen-reader label, thinking summary, copy button) is not read ----
+      await js('setRelay(false); true');
+      await sleep(1000);
+      await site(1, `postRich(protocol('321', 'Rich reply body'))`);
+      await sleep(1500);
+      const t32 = await js('readPane(1).then(r => r.text)');
+      const vis32 = await site(1, `getComputedStyle(document.querySelector('.thinking-toggle')).display`);
+      check('32. Reply read without "Claude responded:", thinking summary or Copy, and the page is left untouched',
+        /^BETA RESPONSE 321 START/.test(t32) && !/Claude responded|Adjusting the output|\nCopy$/.test(t32) && vis32 !== 'none', JSON.stringify({ start: t32.slice(0, 40), vis32 }));
+
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);
       console.log('Ledger states: ' + states);

@@ -32,6 +32,7 @@ document.getElementById('up').addEventListener('change', async (e) => { for (con
 function addUser(t) { const u = document.createElement('div'); u.className = 'msg user'; u.textContent = t; thread.appendChild(u); trim(); }
 function send() {
   if (sendBtn().disabled) return;
+  if (cfg.swallow) { box.value = ''; return; } // the site ate it: box empties, nothing appears
   let t = box.value;
   if (chip) { t = chip._text + (t ? '\n' + t : ''); chip.remove(); chip = null; }
   if (!t.trim()) return;
@@ -72,7 +73,12 @@ window.reviseLast = (text) => { const bs = document.querySelectorAll('.bot'); bs
 // Claude-style relative timestamp + icon glyph, ticking fast (1 "minute" per second)
 setInterval(() => document.querySelectorAll('.bot .foot').forEach((f) => { f.textContent = '\n' + (27 + Math.floor((Date.now() - f.parentElement._born) / 1000)) + ' minutes ago'; }), 1000);
 document.getElementById('send').onclick = send;
-box.addEventListener('input', () => { if (cfg.chipOver && box.value.length > cfg.chipOver) makeChip(box.value); });
+box.addEventListener('input', () => {
+  if (cfg.navOnPaste && box.value) { history.pushState({}, '', cfg.navOnPaste); cfg.navOnPaste = null; } // Justin opens another chat mid-delivery
+  if (cfg.chipOver && box.value.length > cfg.chipOver) makeChip(box.value);
+});
+// A Claude-like reply: screen-reader label, thinking summary button and copy button around the real text
+window.postRich = (text) => { const b = document.createElement('div'); b.className = 'msg bot'; b.innerHTML = '<span class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Claude responded:</span><button class="thinking-toggle">Adjusting the output formatting to plain text.</button><div class="body"></div><button>Copy</button>'; b.querySelector('.body').textContent = text; thread.appendChild(b); trim(); };
 window.oldChip = () => { const u = document.createElement('div'); u.className = 'msg user'; const c = document.createElement('div'); c.setAttribute('data-testid', 'attachment-chip'); c.textContent = 'Pasted text'; u.appendChild(c); thread.appendChild(u); };
 window.trackerStop = (on) => { let h = document.getElementById('hdr'); if (!h) { h = document.createElement('header'); h.id = 'hdr'; h.innerHTML = '<span>Step 18 of 51</span><button aria-label="Stop task">x</button>'; document.body.prepend(h); } h.style.display = on ? '' : 'none'; };
 window.permPrompt = () => { const d = document.createElement('div'); d.id = 'perm'; d.innerHTML = '<p>Claude wants to use Supabase: apply_migration</p><button>Allow once</button><button>Always allow</button><button>Deny</button>'; thread.appendChild(d); window.permClicked = ''; d.querySelectorAll('button').forEach((b) => b.onclick = () => { window.permClicked = b.textContent; d.remove(); }); };

@@ -32,6 +32,8 @@ document.getElementById('up').addEventListener('change', async (e) => { for (con
 function addUser(t) { const u = document.createElement('div'); u.className = 'msg user'; u.textContent = t; thread.appendChild(u); trim(); }
 function send() {
   if (sendBtn().disabled) return;
+  if (cfg.deadClicks > 0) { cfg.deadClicks--; return; }                // the press didn't take
+  if (cfg.navOnClick) { history.pushState({}, '', cfg.navOnClick); cfg.navOnClick = null; if (cfg.navDraft != null) box.value = cfg.navDraft; return; } // Justin opened another chat right as send was pressed
   if (cfg.swallow) { box.value = ''; return; } // the site ate it: box empties, nothing appears
   let t = box.value;
   if (chip) { t = chip._text + (t ? '\n' + t : ''); chip.remove(); chip = null; }
@@ -74,7 +76,7 @@ window.reviseLast = (text) => { const bs = document.querySelectorAll('.bot'); bs
 setInterval(() => document.querySelectorAll('.bot .foot').forEach((f) => { f.textContent = '\n' + (27 + Math.floor((Date.now() - f.parentElement._born) / 1000)) + ' minutes ago'; }), 1000);
 document.getElementById('send').onclick = send;
 box.addEventListener('input', () => {
-  if (cfg.navOnPaste && box.value) { history.pushState({}, '', cfg.navOnPaste); cfg.navOnPaste = null; } // Justin opens another chat mid-delivery
+  if (cfg.navOnPaste && box.value) { history.pushState({}, '', cfg.navOnPaste); cfg.navOnPaste = null; if (cfg.navDraft != null) box.value = cfg.navDraft; return; } // Justin opens another chat mid-delivery (its box holds his own draft)
   if (cfg.chipOver && box.value.length > cfg.chipOver) makeChip(box.value);
 });
 // A Claude-like reply: screen-reader label, thinking summary button and copy button around the real text

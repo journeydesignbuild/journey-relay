@@ -483,7 +483,12 @@ ipcMain.handle('sessions:save', (_e, obj) => {
   // the delivery record is never lost. Only when both fail does the relay stop before sending.
   const drive = driveSessionsDir();
   let driveError = '';
-  if (drive) { try { write(drive); return { ok: true, where: 'drive' }; } catch (e) { driveError = e.code || e.message; } }
+  if (drive) {
+    try {
+      if (process.env.JP_SELFTEST && fs.existsSync('/tmp/jp-fail-drive')) throw new Error('EIO (test)');
+      write(drive); return { ok: true, where: 'drive' };
+    } catch (e) { driveError = e.code || e.message; }
+  }
   try { write(localSessionsDir()); return { ok: true, where: drive ? 'local' : 'computer', driveError }; }
   catch (e) { return { ok: false, error: `${driveError ? 'Drive: ' + driveError + '; ' : ''}this computer: ${e.code || e.message}` }; }
 });

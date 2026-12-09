@@ -163,7 +163,7 @@ module.exports = (win, app) => {
       await site(0, 'cfg.chipOver = 2000; true');
       const a14 = await recv(0);
       const long = 'LONG ' + 'x'.repeat(5000);
-      await js(`(async () => { const e = { id: 't14', from: 1, to: 0, conv: 'c', dest: 'd', hash: 'h14', num: '014', state: 'captured', capturedAt: nowIso(), attempts: 0, answers: 0, base: { count: 0, id: '', hash: '', userCount: (await readPane(0)).userCount }, headHash: hashText(norm(${JSON.stringify(long)}).slice(0, 120)), out: ${JSON.stringify(long)}, files: [] }; R.ledger.push(e); R.inflight = e.id; await submit(e); return true; })()`);
+      await js(`(async () => { const e = { id: 't14', from: 1, to: 0, conv: 'c', dest: 'd', hash: 'h14', num: '014', state: 'captured', capturedAt: nowIso(), attempts: 0, answers: 0, base: await readPane(0).then((b) => ({ count: 0, id: '', hash: '', userCount: b.userCount, userLast: b.userLast || '' })), headHash: hashText(norm(${JSON.stringify(long)}).slice(0, 120)), out: ${JSON.stringify(long)}, files: [] }; R.ledger.push(e); R.inflight = e.id; await submit(e); return true; })()`);
       await sleep(1500);
       const a14b = await recv(0);
       const st14 = await js(`(R.ledger.find(e => e.id === 't14') || {}).state`);
@@ -383,14 +383,15 @@ module.exports = (win, app) => {
       await js(`{ const f = inflight(); if (f) setState(f, 'completed'); } R.inflight = null; R.held = []; R.blocker = ''; setRelay(true); true`);
       await sleep(2000);
       const a29 = await recv(0);
-      await site(0, `cfg.navOnPaste = '/c/zzzz9999yyyy8888'; true`);
+      await site(0, `cfg.navOnPaste = '/c/zzzz9999yyyy8888'; cfg.navDraft = 'Justin draft in the new chat'; true`);
       await site(1, `post(protocol('291', 'Switch test from BETA'))`);
       const held29 = await waitFor('R.held.some(h => /moved to a different chat/.test(h.why))', 40000);
       await sleep(2000);
       const a29b = await recv(0);
       const box29 = await site(0, 'box.value');
+      await site(0, `cfg.navDraft = null; box.value = ''; true`);
       const st29 = await js(`(R.ledger.find(e => e.from === 1 && e.num === '291') || {}).state`);
-      check('29. Chat switched between paste and send: not sent, box cleared, message held', held29 && a29b === a29 && !box29 && st29 === 'cancelled', JSON.stringify({ held29, sent: a29b - a29, box29, st29 }));
+      check('29. Chat switched between paste and send: not sent, Justin\'s draft in the new chat untouched, message held', held29 && a29b === a29 && box29 === 'Justin draft in the new chat' && st29 === 'cancelled', JSON.stringify({ held29, sent: a29b - a29, box29, st29 }));
 
       // ---- 30. Uncertain delivery + an unrelated message typed into the destination: not mistaken for ours ----
       await js(`R.held = []; R.blocker = ''; R.inflight = null; setRelay(true); true`);
@@ -425,6 +426,47 @@ module.exports = (win, app) => {
       const vis32 = await site(1, `getComputedStyle(document.querySelector('.thinking-toggle')).display`);
       check('32. Reply read without "Claude responded:", thinking summary or Copy, and the page is left untouched',
         /^BETA RESPONSE 321 START/.test(t32) && !/Claude responded|Adjusting the output|\nCopy$/.test(t32) && vis32 !== 'none', JSON.stringify({ start: t32.slice(0, 40), vis32 }));
+
+      // ---- 33. Chat switch during a send retry: no further press, kept uncertain against the old chat ----
+      await js(`{ const f = inflight(); if (f) setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; setRelay(true); true`);
+      await sleep(2500);
+      const a33 = await recv(0);
+      await site(0, `cfg.chipOver = 50; cfg.deadClicks = 1; cfg.navOnClick = '/c/retry1111retry2222'; true`);
+      await site(1, `post(protocol('331', 'Retry switch test from BETA with enough text to become an attachment chip'))`);
+      const blk33 = await waitFor(`/moved to a different chat while/.test(R.blocker)`, 60000);
+      await sleep(3000);
+      const a33b = await recv(0);
+      const e33 = await js(`JSON.stringify((({ state, moved }) => ({ state, moved }))(R.ledger.find(e => e.from === 1 && e.num === '331') || {}))`);
+      await site(0, `cfg.chipOver = 0; cfg.deadClicks = 0; cfg.navOnClick = null; if (chip) { chip.remove(); chip = null; } box.value = ''; sendBtn().disabled = false; true`);
+      check('33. Chat switch during a send retry: no more presses, kept uncertain for Justin', blk33 && a33b === a33 && /"state":"uncertain"/.test(e33) && /"moved":true/.test(e33), JSON.stringify({ blk33, sent: a33b - a33, e33 }));
+
+      // ---- 34. File send + an unrelated short message ("Thanks") in the destination: not counted as delivered ----
+      await js(`{ const f = inflight(); if (f) setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; setRelay(true); true`);
+      await sleep(2500);
+      await site(1, 'cfg.swallow = true; true');
+      await site(0, `post(protocol('341', 'See the attached notes.\\nFILE START: notes341.txt\\nhello from the file\\nFILE END'))`);
+      const unc34 = await waitFor(`!!inflight() && inflight().num === '341' && inflight().state === 'uncertain'`, 90000);
+      await site(1, `cfg.swallow = false; addUser('Thanks'); true`);
+      const blk34 = await waitFor(`/can't match/.test(R.blocker)`, 40000);
+      const st34 = await js(`(R.ledger.find(e => e.from === 0 && e.num === '341') || {}).state`);
+      check('34. "Thanks" after a file send is not taken as the delivery', unc34 && blk34 && st34 === 'uncertain', JSON.stringify({ unc34, blk34, st34 }));
+
+      // ---- 35. Drive write fails, local save works: kept on this computer, but nothing is sent ----
+      await sleep(2000);
+      await js(`{ const f = inflight(); if (f) setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; setRelay(true); true`);
+      await sleep(2500);
+      const b35 = await recv(1);
+      require('fs').writeFileSync('/tmp/jp-fail-drive', '1');
+      await site(0, `post(protocol('351', 'Drive failure test from ALPHA'))`);
+      const blk35 = await waitFor(`/to Google Drive/.test(R.blocker) && /saved on this computer only/.test(R.blocker)`, 40000);
+      const sid35 = await js('session && session.id');
+      const localF = require('path').join(require('os').homedir(), '.config', 'Journey Relay', 'sessions', sid35 + '.json');
+      let local35 = false; try { local35 = /"351"/.test(require('fs').readFileSync(localF, 'utf8')); } catch {}
+      require('fs').unlinkSync('/tmp/jp-fail-drive');
+      await sleep(2500);
+      const b35b = await recv(1);
+      const st35 = await js(`(R.ledger.find(e => e.from === 0 && e.num === '351') || {}).state`);
+      check('35. Drive save fails: record kept on this computer, relay paused, nothing sent', blk35 && local35 && b35b === b35 && st35 === 'captured', JSON.stringify({ blk35, local35, sent: b35b - b35, st35 }));
 
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);

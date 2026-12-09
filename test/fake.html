@@ -30,7 +30,9 @@ let n = 0, seq = 0;
 const box = document.getElementById('box'), thread = document.getElementById('thread'), stop = document.getElementById('stop');
 document.getElementById('up').addEventListener('change', async (e) => { for (const f of e.target.files) window.files.push({ name: f.name, text: await f.text() }); });
 function addUser(t) { const u = document.createElement('div'); u.className = 'msg user'; u.textContent = t; thread.appendChild(u); trim(); }
+window.presses = 0;
 function send() {
+  window.presses++;
   if (sendBtn().disabled) return;
   if (cfg.deadClicks > 0) { cfg.deadClicks--; return; }                // the press didn't take
   if (cfg.navOnClick) { history.pushState({}, '', cfg.navOnClick); cfg.navOnClick = null; if (cfg.navDraft != null) box.value = cfg.navDraft; return; } // Justin opened another chat right as send was pressed

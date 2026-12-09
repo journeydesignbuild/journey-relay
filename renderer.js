@@ -142,16 +142,17 @@ function pgRead(sel, busySel, userSel) {
     if (busyIgnored.length < 3) busyIgnored.push(describe(el));
   }
   const idOf = (el) => { for (let n = el, d = 0; n && n.getAttribute && d < 4; n = n.parentElement, d++) { const v = n.getAttribute('data-message-id') || n.getAttribute('data-turn-id'); if (v) return v; } return ''; };
-  let userCount = -1, userLast = '';
+  let userCount = -1, userLast = '', userChip = false;
   if (userSel) {
     try {
       const us = [...document.querySelectorAll(userSel)].filter(vis);
       userCount = us.length;
       const lu = us[us.length - 1];
       userLast = lu ? (lu.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+      try { userChip = !!(lu && lu.querySelector('[data-testid*="attachment" i], [data-testid*="file" i], [class*="attachment" i]')); } catch (e) {}
     } catch (e) {}
   }
-  return { count: els.length, text: last ? txt(last) : '', busy, busyWhy, busyIgnored, id: last ? idOf(last) : '', userCount, userLast };
+  return { count: els.length, text: last ? txt(last) : '', busy, busyWhy, busyIgnored, id: last ? idOf(last) : '', userCount, userLast, userChip };
 }
 function pgFocusInput(sel, clear) {
   const vis = (e) => e.getClientRects().length > 0;
@@ -248,6 +249,11 @@ function pgPaste(sel, text) {
     d.set.call(el, text);
     el.dispatchEvent(new Event('input', { bubbles: true }));
     return { ok: true, how: 'set' };
+  }
+  // Long text: insert it as typed text, so sites don't turn it into an attachment chip that can't be matched afterwards
+  if (text.length > 2500) {
+    try { document.execCommand('insertText', false, text); } catch (e) {}
+    if ((el.innerText || '').trim().length > Math.min(200, text.length / 2)) return { ok: true, how: 'insertText-long' };
   }
   // Rich editors (ChatGPT, Claude, Gemini…) handle a paste event like a real Ctrl+V
   const dt = new DataTransfer();
@@ -649,7 +655,7 @@ async function typeAndSend(p, text, sendTries = 5, dest = '') {
   if (!a || !a.input) throw new Error(`${p.label} isn't set up for this site. Click Teach.`);
   // A delivery is aimed at one conversation: if the pane is now showing a different chat, stop before touching it
   let pressed = false; // after a send press, a move might mean it already went to the old chat
-  const sameChat = (pasted) => { if (movedFrom(p.i, dest, pressed) || (dest && R.private[p.i])) throw new DestChanged(p.i, pasted, pressed); };
+  const sameChat = (pasted) => { if (movedFrom(p.i, dest, pressed) || R.private[p.i]) throw new DestChanged(p.i, pasted, pressed); };
   sameChat(false);
   const f = await run(p, pgFocusInput, a.input, true);
   if (!f.ok) throw new Error(`${p.label}: ${f.error}`);
@@ -671,7 +677,9 @@ async function typeAndSend(p, text, sendTries = 5, dest = '') {
   await sleep(lagGuard(p));
   const c1 = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
   if (c1 && c1.chips) R.chipped[p.i] = true;
-  if ((clicked === 'other' || (c1 && c1.chips)) && destState(p.i, dest) === 'same') { await pushSend(p, text, r0 ? r0.userCount : -1, dest, true); }
+  // A chip left in the box after a real button press may be the send still processing: never press again here
+  // (the delivery check decides, with at most one retry). Only a press on something that isn't a button gets backups.
+  if (clicked === 'other' && !(c1 && c1.chips) && destState(p.i, dest) === 'same') { await pushSend(p, text, r0 ? r0.userCount : -1, dest, true); }
   else sameChat(true); // provisional (a new chat got its id): no more presses; the delivery check decides // a real button or Enter: trust it (reconcile checks later)
   if (document.hasFocus() && document.activeElement && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)) window.api.hostFocus(); // give typing back to you (only in the window you're using)
   return { clicked };
@@ -681,7 +689,7 @@ async function pushSend(p, sentText, baseUser = -1, dest, afterClick = true) {
   const a = adapterFor(p);
   const sameChat = () => {
     const st = destState(p.i, dest);
-    if (st === 'moved' || (st === 'provisional' && !afterClick)) throw new DestChanged(p.i, true, afterClick);
+    if (st === 'moved' || (st === 'provisional' && !afterClick) || R.private[p.i]) throw new DestChanged(p.i, true, afterClick);
     return st === 'same';
   };
   const head = sentText ? norm(sentText).slice(0, 40) : '';
@@ -1042,6 +1050,15 @@ const headMatches = (e, r) => {
   return a.length >= 20 && (b.startsWith(a) || a.startsWith(b));
 };
 
+// Is this reply the answer to that delivery? Its chat's latest sent message must be that delivery's own text.
+// (A site that can't show sent messages can't tell: the reply is taken as the answer, as before.)
+function answersDelivery(fl, r) {
+  if (!r || r.userCount < 0) return true;
+  if (headMatches(fl, r)) return true;
+  if (fl.nudgeHead && norm(r.userLast || '').startsWith(fl.nudgeHead.slice(0, 40))) return true; // our re-ask for this same delivery
+  if (settings.chipProof && fl.chipped && r.userChip) return true;
+  return false;
+}
 // Heads of everything the app typed into each chat (deliveries, moderator messages, nudges)
 function noteSent(i, text) { (R.sentHeads[i] = R.sentHeads[i] || []).push(norm(text).slice(0, 80)); if (R.sentHeads[i].length > 30) R.sentHeads[i].shift(); }
 // Does this finished reply answer something the app sent? 'ours' · 'other' (Justin typed there directly) · 'unknown'
@@ -1053,7 +1070,7 @@ function replyOrigin(i, r) {
   if (!heads.length) return 'unknown'; // nothing sent by the app yet in this session
   const a = ul.slice(0, 60);
   if (heads.some((h) => h.startsWith(a.slice(0, Math.min(a.length, h.length))) || a.startsWith(h.slice(0, Math.min(a.length, h.length))))) return 'ours';
-  if (R.chipped[i] && ul.length < 80 && /pasted/i.test(ul)) return 'ours'; // our long message shows as a chip label
+  if (settings.chipProof && R.chipped[i] && r.userChip) return 'ours'; // our long message shows as an attachment
   return 'other';
 }
 // What the destination's own "sent" messages say about a delivery: 'match' (our message is there), 'other' (a NEW
@@ -1069,7 +1086,9 @@ function userEvidence(e, r) {
   // site's pasted-text label right after we made one). A plain "Thanks" never counts.
   const low = ul.toLowerCase();
   if ((e.fileNames || []).some((n) => n && low.includes(String(n).toLowerCase()))) return 'match';
-  if (e.chipped && ul.length < 80 && /pasted/i.test(ul) && r.userCount === e.base.userCount + 1) return 'match'; // our own chip just left the box as the one new message
+  // Our own chip: only with an attachment element in the ONE new sent message, in the same chat. Off until a live check
+  // confirms the signal on ChatGPT and Claude (settings.chipProof); until then an ambiguous chip stays uncertain.
+  if (settings.chipProof && e.chipped && r.userChip && r.userCount === e.base.userCount + 1 && destState(e.to, e.destId) === 'same') return 'match';
   if (!ul) return 'unreadable';
   return 'other';
 }
@@ -1139,9 +1158,9 @@ async function onFinished(i, r) {
   // While the relay waits for this chat's answer to a delivery, a reply to something Justin typed straight into it
   // is not that answer: hold it and keep waiting. (Outside that, Relay mode means his direct typing is relayed;
   // the Private switch is how he keeps a conversation to himself.)
-  if (fl && fl.to === i && fl.state === 'awaiting' && replyOrigin(i, r) === 'other') {
-    holdMessage(i, r.text, r.key, (parseTurn(r.text) || {}).num || '', `it answers something typed directly into ${label(i)}, not a relay message`);
-    note(`${label(i)} answered a message that was typed straight into it, so the reply is held, not passed on. Ask the moderator to send it if you want it relayed.`, true);
+  if (fl && fl.to === i && fl.state === 'awaiting' && !answersDelivery(fl, r)) {
+    holdMessage(i, r.text, r.key, (parseTurn(r.text) || {}).num || '', `it answers a different message in ${label(i)} (typed directly or sent by the moderator), not ${label(fl.from)} ${fl.num || ''}`);
+    note(`${label(i)} replied to a different message than the one the relay is waiting on, so that reply is held and the wait goes on. Ask the moderator to send it if you want it relayed.`, true);
     return;
   }
   if (fl && fl.to === i) {
@@ -1326,6 +1345,30 @@ async function readDest(e) {
   let r = null; try { r = await readPane(e.to); } catch {}
   return r && destOf(e.to) === before ? { r, chat: before } : null;
 }
+// The single automatic retry (Justin's option B), checked against the original chat right before it happens
+async function retryGate(e) {
+  const rd = await readDest(e);
+  if (!rd || rd.r.error || rd.r.userCount < 0) return 'unreadable';
+  if (destState(e.to, e.destId) !== 'same' || R.private[e.to]) return 'moved';
+  if (userEvidence(e, rd.r) !== 'none' || rd.r.busy) return 'other';
+  if (e.attempts >= 2) return 'used';
+  e.attempts++; e.retryAt = nowIso();
+  const saved = await saveNow(); // the retry is on record (on Drive, for a shared session) before the press
+  if (!saved || saved === 'local' || (saved === 'computer' && session && session.driveBacked)) { e.attempts--; return 'save'; }
+  return 'ok';
+}
+function retryBlock(e, g, what) {
+  const why = { unreadable: "I can't read its sent messages to check", moved: 'the chat changed', other: 'something new appeared there', used: 'the one automatic retry was already used', save: "the retry couldn't be saved to Google Drive first" }[g] || g;
+  return `${label(e.from)} RESPONSE ${e.num || '?'} ${what} in ${label(e.to)}, and I didn't retry because ${why}. Look at ${label(e.to)}: tell the moderator "it arrived" or "resend".`;
+}
+// Exactly one send press (button, taught button, or Enter), only in the original chat
+async function pressOnce(p, dest) {
+  if (destState(p.i, dest) !== 'same' || R.private[p.i]) throw new DestChanged(p.i, true, true);
+  const a = adapterFor(p);
+  if (a.send && await run(p, pgClickSend, a.send)) return true;
+  if (a.taughtSend && a.taughtSend !== a.send && await run(p, pgClickSend, a.taughtSend)) return true;
+  return !!(await run(p, pgKeyEnter, a.input));
+}
 async function markSubmitted(e) {
   if (e.fromName && e.num) R.lastIn[e.to] = { name: e.fromName, num: e.num }; // pairing only from a confirmed delivery
   if (e.answers) R.queued[e.to].splice(0, e.answers); // your answers are removed only once they really went out
@@ -1360,13 +1403,13 @@ async function reconcile(e, r) {
   const comp = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
   if (comp && comp.chips && !r.busy) {
     if (Date.now() - new Date(e.queuedAt).getTime() < 15000) { setPhase(`Checking whether ${label(e.to)} received it…`); return; }
-    if (userEvidence(e, r) !== 'none' || e.attempts >= 2) { block(`${label(e.from)} RESPONSE ${e.num || '?'} may still be sitting in ${label(e.to)}'s input box as an attachment. Press send in ${label(e.to)} if it's there, then tell the moderator "it arrived". Or remove it and say "resend".`); return; }
-    e.attempts++; await saveNow(); // the one automatic retry (Justin's choice B)
-    try { await pushSend(p, e.out, e.base.userCount, e.destId, true); } catch (err) { if (err instanceof DestChanged) { await destinationMoved(e, true, true); return; } throw err; }
+    const g = await retryGate(e);
+    if (g !== 'ok') { block(retryBlock(e, g, 'may still be sitting in its input box as an attachment')); return; }
+    try { await pressOnce(p, e.destId); } catch (err) { if (err instanceof DestChanged) { await destinationMoved(e, true, true); return; } throw err; }
     const v = await verifySubmitted(e);
     if (v === 'moved') { await destinationMoved(e, true, true); return; }
     if (v === 'yes') { await markSubmitted(e); return; }
-    block(`${label(e.from)} RESPONSE ${e.num || '?'} is still sitting in ${label(e.to)}'s input box as an attachment and wasn't sent. Press send in ${label(e.to)}, then tell the moderator "it arrived". Or remove it and say "resend".`);
+    block(`${label(e.from)} RESPONSE ${e.num || '?'} is still sitting in ${label(e.to)}'s input box as an attachment after one retry. Press send in ${label(e.to)}, then tell the moderator "it arrived". Or remove it and say "resend".`);
     return;
   }
   // The destination's sent messages come first: an unrelated new message (Justin typing there) must not count as ours,
@@ -1389,7 +1432,9 @@ async function reconcile(e, r) {
   // Not there. If the text is still sitting in the box, it was never submitted: press send.
   const left = norm(await run(p, pgInputText, a.input));
   if (left && e.out && norm(e.out).startsWith(left.slice(0, 40))) {
-    try { await pressSendAgain(p, e.out, e.base.userCount, e.destId); } catch (err) { if (err instanceof DestChanged) { await destinationMoved(e, true, true); return; } throw err; }
+    const g = await retryGate(e);
+    if (g !== 'ok') { block(retryBlock(e, g, 'is still typed in its input box')); return; }
+    try { await pressOnce(p, e.destId); } catch (err) { if (err instanceof DestChanged) { await destinationMoved(e, true, true); return; } throw err; }
     const v = await verifySubmitted(e);
     if (v === 'moved') { await destinationMoved(e, true, true); return; }
     if (v === 'yes') { await markSubmitted(e); return; }
@@ -1397,6 +1442,10 @@ async function reconcile(e, r) {
   if (r.userCount < 0) { block(`delivery to ${label(e.to)} is uncertain and this site doesn't let me confirm it. Look at ${label(e.to)}: if ${label(e.from)} RESPONSE ${e.num || '?'} is there, tell the moderator "it arrived"; if not, "resend".`); return; }
   if (!e.out) { block(`delivery of ${label(e.from)} RESPONSE ${e.num || '?'} to ${label(e.to)} didn't go through, and its text wasn't kept after the restart. Ask the moderator to send ${label(e.from)}'s latest reply again.`); return; }
   if (e.attempts >= 2) { block(`couldn't deliver ${label(e.from)} RESPONSE ${e.num || '?'} to ${label(e.to)} after ${e.attempts} tries. Check ${label(e.to)}.`); return; }
+  { // re-check the original chat and its sent list right before the one automatic resend
+    const rd = await readDest(e);
+    if (!rd || rd.r.userCount < 0 || destState(e.to, e.destId) !== 'same' || R.private[e.to] || userEvidence(e, rd.r) !== 'none') { block(retryBlock(e, !rd || rd.r.userCount < 0 ? 'unreadable' : 'other', "doesn't show among its sent messages")); return; }
+  }
   note(`Checked ${label(e.to)}: ${label(e.from)} RESPONSE ${e.num || '?'} isn't there. Sending it once more.`);
   await submit(e);
 }
@@ -1406,7 +1455,7 @@ async function sendOnly(i, text, files = [], maxWaitMs, dest = '') {
   const p = panes[i]; const a = adapterFor(p);
   if (!a) throw new Error(`${p.label} isn't set up for this site. Click Teach.`);
   const limit = Date.now() + (maxWaitMs || (settings.timeoutMin || 60) * 60000);
-  const sameChat = () => { if (movedFrom(i, dest) || (dest && R.private[i])) throw new DestChanged(i); };
+  const sameChat = () => { if (movedFrom(i, dest) || R.private[i]) throw new DestChanged(i); };
   let unreadable = 0;
   for (;;) {
     sameChat();
@@ -1919,6 +1968,7 @@ async function runTool(name, x) {
     }
     case 'send_to_pane': {
       const p = P(x.pane);
+      if (R.private[p.i]) return { error: `${p.label} is Private. Ask Justin to switch it back to Relay first.` };
       const ok = await approveSend(x, `Message → ${p.label} (${aiName(p.i)})`, x.text);
       if (!ok.ok) return declined(ok);
       addLog({ who: 'Moderator', to: p.label, text: ok.text, kind: 'moderator' });
@@ -2196,7 +2246,7 @@ async function runDoctor(auto = false) {
       const idle = now - Math.max(lastWorkAt[fl.to], new Date(fl.awaitingAt || fl.queuedAt).getTime());
       if (r && idle > 120000 && !(isNewReplyFor(fl, r) && parseTurn(r.text))) {
         add('problem', 'Reply format', `${aiShort(fl.to)} looks finished, but its answer isn't in the chat.`, 'It may have gone into a document, or not been written yet.', [
-          [`Ask ${aiShort(fl.to)} to repost in chat`, () => { fl.nudgedAt = null; R.formatStall = null; return sendOnly(fl.to, `Relay: your answer to ${aiName(fl.from)} RESPONSE ${fl.num || ''} didn't come through. Please post it here in the chat as plain text: ${aiName(fl.to)} RESPONSE START … END, ${aiName(fl.to)} REQUESTS ${aiName(fl.from)}, USER REQUEST, END OF TURN.`, [], 120000); }],
+          [`Ask ${aiShort(fl.to)} to repost in chat`, () => { fl.nudgedAt = null; R.formatStall = null; const t = `Relay: your answer to ${aiName(fl.from)} ${fl.num || ''} didn't come through. Please post it here in the chat, starting with:\n${aiName(fl.to)} RESPONSE ${pad3(R.nums[fl.to] + 1)} START\nRESPONDING TO ${aiName(fl.from)} ${fl.num || ''}`; fl.nudgeHead = norm(t).slice(0, 60); return sendOnly(fl.to, t, [], 120000); }],
           ['Send it anyway', () => runTool('relay_latest', { from_pane: fl.to + 1, justin_says_done: true, cancel_pending: true })]]);
       }
     }
@@ -2292,7 +2342,7 @@ const doctorText = () => doctor ? `RELAY DOCTOR · ${new Date(doctor.at).toLocal
 
 // ---------- Finished, but not in relay format ----------
 async function checkFormatStall(fl, r) {
-  if (!r || working[fl.to] || R.perm[fl.to]) return;
+  if (!r || working[fl.to] || R.perm[fl.to] || R.private[fl.to]) return;
   const now = Date.now();
   const sinceSend = now - new Date(fl.awaitingAt || fl.queuedAt).getTime();
   const idle = now - Math.max(lastWorkAt[fl.to], new Date(fl.awaitingAt || fl.queuedAt).getTime());
@@ -2307,6 +2357,7 @@ async function checkFormatStall(fl, r) {
     note(`${who} looks finished, but no answer appeared in the chat (it may have gone into a document or canvas). Asking ${who} once to post it in the chat.`, false);
     pushStatus();
     try {
+      fl.nudgeHead = norm(`Relay: your answer to ${aiName(fl.from)} ${fl.num || ''} didn't come through.`).slice(0, 60);
       await sendOnly(fl.to, `Relay: your answer to ${aiName(fl.from)} ${fl.num || ''} didn't come through. It may have gone into a document, artifact or canvas, which the relay can't read. Please post it here in the chat${settings.sharedDocs ? ' (a link to a Google Doc in the Shared Docs folder is fine)' : ''}, starting with:\n${aiName(fl.to)} RESPONSE ${pad3(R.nums[fl.to] + 1)} START\nRESPONDING TO ${aiName(fl.from)} ${fl.num || ''}`, [], 120000);
     } catch (e) { recordError('Format nudge: ' + e.message); }
     return;

@@ -432,14 +432,15 @@ module.exports = (win, app) => {
       await js(`(async () => { for (const i of [0, 1]) { const r = await readPane(i); if (r && r.key) knownAdd(i, r.key); } { const f = inflight(); if (f) await setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; setRelay(true); return true; })()`);
       await sleep(2500);
       const a33 = await recv(0);
-      await site(0, `cfg.chipOver = 50; cfg.deadClicks = 1; cfg.navOnClick = '/c/retry1111retry2222'; true`);
+      await site(0, `cfg.chipOver = 0; cfg.deadClicks = 1; cfg.navOnClick = '/c/retry1111retry2222'; window.presses = 0; true`); // 1st press doesn't take; the one retry press lands as the chat switches
       await site(1, `post(protocol('331', 'Retry switch test from BETA with enough text to become an attachment chip'))`);
       const blk33 = await waitFor(`/moved to a different chat while/.test(R.blocker)`, 60000);
       await sleep(3000);
       const a33b = await recv(0);
       const e33 = await js(`JSON.stringify((({ state, moved }) => ({ state, moved }))(R.ledger.find(e => e.from === 1 && e.aiNum === '331') || {}))`);
+      const pr33 = await site(0, 'window.presses');
       await site(0, `cfg.chipOver = 0; cfg.deadClicks = 0; cfg.navOnClick = null; if (chip) { chip.remove(); chip = null; } box.value = ''; sendBtn().disabled = false; true`);
-      check('33. Chat switch during a send retry: no more presses, kept uncertain for Justin', blk33 && a33b === a33 && /"state":"uncertain"/.test(e33) && /"moved":true/.test(e33), JSON.stringify({ blk33, sent: a33b - a33, e33 }));
+      check('33. Chat switch during the retry press: no more presses, kept uncertain for Justin', blk33 && a33b === a33 && pr33 === 2 && /"state":"uncertain"/.test(e33) && /"moved":true/.test(e33), JSON.stringify({ blk33, sent: a33b - a33, presses: pr33, e33 }));
 
       // ---- 34. File send + an unrelated short message ("Thanks") in the destination: not counted as delivered ----
       await js(`{ const f = inflight(); if (f) setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; setRelay(true); true`);
@@ -571,6 +572,79 @@ module.exports = (win, app) => {
       await sleep(2000);
       const a44b = await recv(0);
       check('44. Blocking question without START: question card, message held, relay paused', off44 && q44 && held44 && a44b === a44, JSON.stringify({ off44, q44, held44, sent: a44b - a44 }));
+
+      // ---- 45. Uncertain delivery to a chat whose sent messages can't be read: no automatic retry ----
+      await reset();
+      await js(`settings.adapters['localhost:8002'].user = ''; true`);
+      await site(1, 'cfg.swallow = true; window.presses = 0; true');
+      await site(0, `post(protocol('451', 'Unreadable sent list test'))`);
+      const blk45 = await waitFor(`/doesn't let me confirm|can't read its sent messages/.test(R.blocker)`, 60000);
+      const pr45 = await site(1, 'window.presses');
+      await site(1, 'cfg.swallow = false; true');
+      await js(`settings.adapters['localhost:8002'].user = '.user'; true`);
+      check('45. Unreadable sent list: no automatic retry, Justin asked', blk45 && pr45 === 1, JSON.stringify({ blk45, presses: pr45 }));
+
+      // ---- 46. The shared save fails right before the retry: no retry press ----
+      await reset();
+      await site(1, 'cfg.swallow = true; window.presses = 0; true');
+      await site(0, `post(protocol('461', 'Save fails before retry test'))`);
+      const unc46 = await waitFor(`!!inflight() && inflight().aiNum === '461' && inflight().state === 'uncertain'`, 60000);
+      await js('window.__jpFailSave = true; true');
+      const blk46 = await waitFor(`/couldn't save/.test(R.blocker)`, 40000);
+      await js('window.__jpFailSave = false; true');
+      const pr46 = await site(1, 'window.presses');
+      await site(1, 'cfg.swallow = false; true');
+      check('46. Save fails before the retry: nothing pressed again, relay paused', unc46 && blk46 && pr46 === 1, JSON.stringify({ unc46, blk46, presses: pr46 }));
+
+      // ---- 47a. A chip lingers in the box after the press: never pressed again; Justin is asked ----
+      await reset();
+      const a47 = await recv(0);
+      await site(0, `cfg.chipOver = 50; cfg.lag = 0; cfg.swallow = false; cfg.chipLinger = 60000; window.presses = 0; true`);
+      await site(1, `post(protocol('471', 'Long enough text to become an attachment chip in ALPHA for the lingering chip test'))`);
+      await sleep(45000);
+      const pr47 = await site(0, 'window.presses');
+      const a47b = await recv(0);
+      await site(0, `cfg.chipOver = 0; cfg.chipLinger = 0; document.querySelectorAll('[data-testid=attachment-chip]').forEach((c) => c.remove()); true`);
+      check('47a. Chip lingering after the press: pressed once, never again', pr47 === 1 && a47b === a47 + 1, JSON.stringify({ presses: pr47, received: a47b - a47, blocker: (await js('R.blocker')).slice(0, 60) }));
+
+      // ---- 47b. The site ate the first send and nothing appeared: exactly one automatic retry, delivered once ----
+      await reset();
+      const b47 = await recv(1);
+      await site(1, 'cfg.swallow = true; window.presses = 0; true');
+      await site(0, `post(protocol('472', 'One retry test'))`);
+      const unc47 = await waitFor(`!!inflight() && inflight().aiNum === '472' && inflight().state === 'uncertain'`, 60000);
+      await site(1, 'cfg.swallow = false; true');
+      const ok47 = await waitFor(`(R.ledger.find(e => e.from === 0 && e.aiNum === '472') || {}).state === 'awaiting'`, 60000);
+      await sleep(3000);
+      const pr47b = await site(1, 'window.presses');
+      const b47b = await recv(1);
+      check('47b. One automatic retry after a lost send: two presses total, delivered once', unc47 && ok47 && pr47b === 2 && b47b === b47 + 1, JSON.stringify({ unc47, ok47, presses: pr47b, received: b47b - b47 }));
+
+      // ---- 48. The moderator messages ALPHA while the relay awaits ALPHA's answer: that reply is held, the wait goes on ----
+      await reset();
+      const b48 = await recv(1);
+      await site(1, `post(protocol('481', 'Please review item 481.'))`);
+      const aw48 = await waitFor(`!!inflight() && inflight().aiNum === '481' && inflight().state === 'awaiting'`, 40000);
+      const m48 = await js(`runTool('send_to_pane', { pane: 1, text: 'Moderator: quick status check, how far along are you?' }).then((r) => !!r.sent)`);
+      await site(0, `post('Status: about halfway through item 481.')`);
+      const held48 = await waitFor(`R.held.some(h => /sent by the moderator/.test(h.why))`, 40000);
+      const still48 = await js(`!!inflight() && inflight().aiNum === '481' && inflight().state === 'awaiting'`);
+      const b48b = await recv(1);
+      check('48. Reply to a moderator message while awaiting: held, delivery stays open', aw48 && m48 && held48 && still48 && b48b === b48, JSON.stringify({ aw48, m48, held48, still48, sent: b48b - b48 }));
+
+      // ---- 49. Nothing the app writes goes into a Private chat (nudges, moderator messages) ----
+      await reset();
+      const b49 = await recv(1);
+      const r49 = await js(`(async () => {
+        R.private[1] = true;
+        const nudge = await sendOnly(1, 'Relay: test nudge into a Private chat').then(() => 'sent', () => 'refused');
+        const mod = await runTool('send_to_pane', { pane: 2, text: 'Moderator into a Private chat' });
+        R.private[1] = false;
+        return { nudge, mod: mod.error ? 'refused' : 'sent' };
+      })()`);
+      await sleep(1500);
+      const b49b = await recv(1);
+      check('49. Private chat: nudges and moderator messages are refused', r49.nudge === 'refused' && r49.mod === 'refused' && b49b === b49, JSON.stringify({ ...r49, sent: b49b - b49 }));
 
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);

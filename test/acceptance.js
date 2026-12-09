@@ -870,6 +870,18 @@ module.exports = (win, app) => {
       await site(0, `box.value = ''; true`);
       check('69. Recovery can\'t press Send on a changed draft: no Press send for file deliveries, unchecked press refused', !r69.labels.includes('Press send') && r69.unchecked === 'refused' && pr69 === 0 && box69 === 'Justin replaced the draft while troubleshooting', JSON.stringify({ ...r69, presses: pr69 }));
 
+      // ---- 70. A rich editor that turned our numbered and bulleted lines into real lists still matches; a renumbered list doesn't ----
+      await site(0, `if (!document.getElementById('rich')) { const d = document.createElement('div'); d.id = 'rich'; d.contentEditable = 'true'; d.style.whiteSpace = 'pre-wrap'; d.innerHTML = '<p>Intro line</p><ol start="1"><li><p>Keep contingency</p></li><li><p>Price design</p></li></ol><ul><li><p>bullet a</p></li></ul><p>Cell A\tCell B</p><p>Total:  $1M</p>'; document.body.appendChild(d); } true`);
+      const r70 = await js(`(async () => {
+        const want = 'Intro line\\n\\n1. Keep contingency\\n2. Price design\\n\\n- bullet a\\n\\nCell A    Cell B\\nTotal:  $1M';
+        const wrong = want.replace('2. Price', '1. Price');
+        const box = await run(panes[0], pgInputText, '#rich');
+        const inPage = await run(panes[0], pgSendIfExact, '#rich', '', boxCanon(want), [], '', true);
+        return { match: boxHasAll(box, want), renumbered: boxHasAll(box, wrong), inPage };
+      })()`);
+      await site(0, `document.getElementById('rich').remove(); true`);
+      check('70. Rich-editor lists: same numbers and bullets match (renderer and page), renumbered list does not', r70.match && !r70.renumbered && r70.inPage === 'ok', JSON.stringify(r70));
+
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);
       console.log('Ledger states: ' + states);

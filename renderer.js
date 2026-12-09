@@ -189,6 +189,18 @@ function pgFocusInput(sel, clear) {
 }
 function pgInputText(sel) {
   const vis = (e) => e.getClientRects().length > 0;
+  // Rich editors turn "1. " / "- " lines into real lists, whose numbers and bullets aren't in innerText. Read a copy
+  // with each list item's own number (or a bullet) written back in, so numbering is still checked.
+  const boxText = (el) => {
+    if (/^(TEXTAREA|INPUT)$/.test(el.tagName)) return el.value;
+    if (!el.querySelector('ol, ul')) return el.innerText || '';
+    const c = el.cloneNode(true);
+    c.querySelectorAll('ol, ul').forEach((l) => { let k = l.tagName === 'OL' ? parseInt(l.getAttribute('start') || '1', 10) : 0; [...l.children].forEach((li) => { if (li.tagName === 'LI') li.prepend(document.createTextNode(l.tagName === 'OL' ? (k++) + '. ' : '• ')); }); });
+    c.querySelectorAll('br').forEach((b) => b.replaceWith('\n'));
+    c.querySelectorAll('p, li, div, h1, h2, h3, h4, h5, h6, pre, blockquote').forEach((b) => b.append('\n'));
+    return c.textContent || '';
+  };
+
   let els;
   try { els = [...document.querySelectorAll(sel)].filter(vis); } catch (e) { return ''; }
   let el = els[els.length - 1];
@@ -197,7 +209,7 @@ function pgInputText(sel) {
     const inner = el.querySelector('textarea, [contenteditable="true"]');
     if (inner) el = inner;
   }
-  return /^(TEXTAREA|INPUT)$/.test(el.tagName) ? el.value : (el.innerText || '');
+  return boxText(el);
 }
 // What's still sitting in the input area: typed text and attachment chips (long pastes turn into chips on ChatGPT/Claude)
 function pgComposer(sel, msgSel) {
@@ -340,12 +352,26 @@ function pgKeyEnter(sel) {
 }
 function pgSendIfExact(inSel, sendSel, want, wantNames, msgSel, noClick) {
   const vis = (e) => e.getClientRects().length > 0;
+  // Rich editors turn "1. " / "- " lines into real lists, whose numbers and bullets aren't in innerText. Read a copy
+  // with each list item's own number (or a bullet) written back in, so numbering is still checked.
+  const boxText = (el) => {
+    if (/^(TEXTAREA|INPUT)$/.test(el.tagName)) return el.value;
+    if (!el.querySelector('ol, ul')) return el.innerText || '';
+    const c = el.cloneNode(true);
+    c.querySelectorAll('ol, ul').forEach((l) => { let k = l.tagName === 'OL' ? parseInt(l.getAttribute('start') || '1', 10) : 0; [...l.children].forEach((li) => { if (li.tagName === 'LI') li.prepend(document.createTextNode(l.tagName === 'OL' ? (k++) + '. ' : '• ')); }); });
+    c.querySelectorAll('br').forEach((b) => b.replaceWith('\n'));
+    c.querySelectorAll('p, li, div, h1, h2, h3, h4, h5, h6, pre, blockquote').forEach((b) => b.append('\n'));
+    return c.textContent || '';
+  };
+
   let el;
   try { el = [...document.querySelectorAll(inSel)].filter(vis).pop(); } catch (e) { return 'mismatch'; }
   if (!el) return 'mismatch';
   if (!/^(TEXTAREA|INPUT)$/.test(el.tagName) && !el.isContentEditable) { const inner = el.querySelector('textarea, [contenteditable="true"]'); if (inner) el = inner; }
-  const raw = /^(TEXTAREA|INPUT)$/.test(el.tagName) ? el.value : (el.innerText || '');
-  const canon = String(raw || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').split('\n').map((l) => l.replace(/[ \t]+$/, '')).join('\n').replace(/\n{2,}/g, '\n').replace(/^\n+|\n+$/g, '');
+  const raw = boxText(el);
+  const canon = String(raw || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').split('\n')
+    .map((l) => l.replace(/[ \t]+$/, '').replace(/^[ \t]*[-*•][ \t]+/, '• ').replace(/^[ \t]*(\d+)[.)][ \t]+/, '$1. ').replace(/(\S)[ \t]{2,}/g, '$1 ').replace(/(\S)\t/g, '$1 '))
+    .join('\n').replace(/\n{2,}/g, '\n').replace(/^\n+|\n+$/g, '');
   const MSG = '[data-message-author-role], [data-message-id], [data-testid="user-message"], [data-testid*="conversation-turn"], .font-claude-message, .font-claude-response, .user, .bot' + (msgSel ? ', ' + msgSel : '');
   const hasMsg = (n) => { try { return !!n.querySelector(MSG); } catch (e) { return !!n.querySelector('[data-message-author-role], .user, .bot'); } };
   let region = el;
@@ -708,14 +734,25 @@ function chipsAreOurs(texts, names, count) {
   return true; // (files still uploading may not show yet; Send itself requires all of them)
 }
 class PartialPaste extends Error { constructor(i) { super(`${label(i)}'s input box only took part of the message, so nothing was sent.`); } }
+// For the debug report: where the input box differed from the message (first differing spot, with context)
+let lastBoxMismatch = '';
+function noteBoxMismatch(i, box, text) {
+  const A = boxCanon(text), B = boxCanon(box);
+  let k = 0; while (k < A.length && k < B.length && A[k] === B[k]) k++;
+  const show = (x) => JSON.stringify(x.slice(Math.max(0, k - 50), k + 60));
+  lastBoxMismatch = `${new Date().toLocaleTimeString()} ${label(i)}: message ${A.length} chars, box ${B.length} chars, first difference at ${k}\n    message: ${show(A)}\n    box:     ${show(B)}`;
+}
 class BoxNotEmpty extends Error { constructor(i) { super(`${label(i)}'s input box isn't empty (it may hold your own draft), so nothing was typed into it.`); } }
 // Text as the input box shows it, allowing only known editor changes: line endings and blank lines, non-breaking
 // spaces, runs of spaces, and list markers an editor may turn into bullets. Every other character must match.
 function boxCanon(t) {
   // Allowed: line endings, non-breaking spaces, spaces at the END of a line, and blank lines between paragraphs.
   // Kept exactly: indentation, numbering, bullets, punctuation and every other character.
-  return String(t || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ')
-    .split('\n').map((l) => l.replace(/[ \t]+$/, '')).join('\n').replace(/\n{2,}/g, '\n').replace(/^\n+|\n+$/g, '');
+  // Also allowed: a list line's marker written as the editor's list ("- "/"* " → "• ", "3) " → "3. ") and runs of
+  // spaces/tabs INSIDE a line (tables pasted as tabs). Numbers, indentation of other lines and all characters still count.
+  return String(t || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').split('\n')
+    .map((l) => l.replace(/[ \t]+$/, '').replace(/^[ \t]*[-*•][ \t]+/, '• ').replace(/^[ \t]*(\d+)[.)][ \t]+/, '$1. ').replace(/(\S)[ \t]{2,}/g, '$1 ').replace(/(\S)\t/g, '$1 '))
+    .join('\n').replace(/\n{2,}/g, '\n').replace(/^\n+|\n+$/g, '');
 }
 const boxHasAll = (box, text) => boxCanon(box) === boxCanon(text); // the whole message, exactly
 async function typeAndSend(p, text, sendTries = 5, dest = '', single = false, fileNames = []) {
@@ -754,7 +791,7 @@ async function typeAndSend(p, text, sendTries = 5, dest = '', single = false, fi
       // identified as ours, so that's a mismatch too (long text is typed in to avoid it).
       ok = chipsAreOurs(c0.chipTexts || [], fileNames, c0.chips) && boxHasAll(txt, text);
     }
-    if (!ok) { sameChat(true); throw new PartialPaste(p.i); }
+    if (!ok) { try { noteBoxMismatch(p.i, await run(p, pgInputText, a.input), text); } catch {} sameChat(true); throw new PartialPaste(p.i); }
   }
   const wantText = boxCanon(text);
   if (window.__jpBeforeSend) await window.__jpBeforeSend(p.i); // test hook: Justin types between the check and Send
@@ -1621,7 +1658,7 @@ function refreshDelivery() {
 }
 
 // "Safe to type" vs "Busy" + the live STATUS.md in Drive
-const isBusy = () => R.busy || working[0] || working[1] || (!!inflight() && inflight().state !== 'awaiting');
+const isBusy = () => R.busy || working[0] || working[1] || (!!inflight() && inflight().state === 'queued' && !R.blocker);
 function refreshBusy() {
   const el = $('#busyLine');
   if (!el) return;
@@ -2699,6 +2736,7 @@ Safe for Justin to type in the chats: ${isBusy() ? 'NO (an AI is working or the 
   lines.push(`Settings: stable ${settings.stableSec}s · no-marker ${settings.fallbackSec}s · timeout ${settings.timeoutMin}m · API key ${settings.apiKey ? 'set' : 'MISSING'} · models ${settings.modModel} / ${settings.sumModel}`);
   lines.push('', 'Recent errors:', ...(errors.length ? errors.slice(-20) : ['(none)']));
   lines.push('', 'Chat moves, crashes and freezes:', ...(navLog.length ? navLog.slice(-15) : ['(none)']));
+  if (lastBoxMismatch) lines.push('', 'Last input-box mismatch:', '  ' + lastBoxMismatch);
   lines.push('', 'Conversations: ' + [0, 1].map((i) => `${label(i)} ${chatId(curUrl(panes[i])) || '(no chat id yet)'}`).join(' · '));
   lines.push('', 'Last log entries:', ...logEntries.slice(-8).map((e) => `  ${e.kind} · ${e.who}${e.to ? ' → ' + e.to : ''}: ${short(e.text, 160)}`));
   return lines.join('\n');

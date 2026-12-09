@@ -168,8 +168,9 @@ module.exports = (win, app) => {
       await sleep(1500);
       const a14b = await recv(0);
       const st14 = await js(`(R.ledger.find(e => e.id === 't14') || {}).state`);
-      const rs14 = await js(`runTool('read_sent', { pane: 1 }).then(r => (r.text || r.error || '').slice(0, 10))`);
-      check('14. Attachment chip: waits for it to load, sends once, read_sent shows the text', a14b === a14 + 1 && st14 === 'awaiting' && rs14 === 'LONG xxxxx', `ALPHA ${a14}→${a14b}; state ${st14}; read_sent "${rs14}"`);
+      const bl14 = await js('R.blocker'); const chip14 = await site(0, `!!document.querySelector('[data-testid=attachment-chip]')`);
+      check('14. Site turns our text into an attachment chip: it can\'t be identified, so not sent; chip left alone, message kept', a14b === a14 && st14 === 'captured' && /only took part|changed it/.test(bl14) && chip14, `ALPHA ${a14}→${a14b}; state ${st14}; chip ${chip14}; blocker "${(bl14 || '').slice(0, 60)}"`);
+      await site(0, `if (chip) { chip.remove(); chip = null; } sendBtn().disabled = false; box.value = ''; true`);
 
       // ---- 15. Chip never sends: blocked with a clear message, not marked arrived ----
       await js('R.inflight = null; R.blocker = ""; true');
@@ -179,8 +180,8 @@ module.exports = (win, app) => {
       const a15b = await recv(0);
       const st15 = await js(`(R.ledger.find(e => e.id === 't15') || {}).state`);
       const bl15 = await js('R.blocker');
-      check('15. Stuck attachment: not marked arrived, blocker explains it', a15b === a15 && st15 === 'uncertain' && /still sitting/.test(bl15), `ALPHA ${a15}→${a15b}; state ${st15}; blocker "${(bl15 || '').slice(0, 70)}"`);
-      await site(0, 'cfg.chipOver = 0; cfg.chipStuck = false; true');
+      check('15. Chip that never finishes loading: nothing sent, not marked arrived, blocker explains it', a15b === a15 && st15 === 'captured' && /only took part|changed it/.test(bl15), `ALPHA ${a15}→${a15b}; state ${st15}; blocker "${(bl15 || '').slice(0, 70)}"`);
+      await site(0, `cfg.chipOver = 0; cfg.chipStuck = false; if (chip) { chip.remove(); chip = null; } sendBtn().disabled = false; box.value = ''; true`);
 
       // ---- 16. An attachment in an older message isn't mistaken for a stuck one ----
       await site(0, 'if (chip) { chip.remove(); chip = null; } sendBtn().disabled = false; oldChip(); true');
@@ -556,7 +557,7 @@ module.exports = (win, app) => {
       // ---- 43. Delayed acknowledgment while the chip lingers in the box: never pressed twice ----
       await reset();
       const a43 = await recv(0);
-      await site(0, `cfg.chipOver = 50; cfg.lag = 5000; cfg.chipLinger = 8000; true`);
+      await site(0, `cfg.chipOver = 0; cfg.lag = 5000; cfg.chipLinger = 8000; true`);
       await site(1, `post(protocol('431', 'Long enough text to become an attachment chip in ALPHA for the delayed acknowledgment test'))`);
       const ok43 = await waitFor(`(R.ledger.find(e => e.from === 1 && e.aiNum === '431') || {}).state === 'awaiting'`, 90000);
       await sleep(3000);
@@ -601,7 +602,7 @@ module.exports = (win, app) => {
       // ---- 47a. A chip lingers in the box after the press: never pressed again; Justin is asked ----
       await reset();
       const a47 = await recv(0);
-      await site(0, `cfg.chipOver = 50; cfg.lag = 0; cfg.swallow = false; cfg.chipLinger = 60000; window.presses = 0; true`);
+      await site(0, `cfg.chipOver = 0; cfg.lag = 0; cfg.swallow = false; cfg.chipLinger = 60000; window.presses = 0; true`);
       await site(1, `post(protocol('471', 'Long enough text to become an attachment chip in ALPHA for the lingering chip test'))`);
       await sleep(45000);
       const pr47 = await site(0, 'window.presses');
@@ -819,6 +820,38 @@ module.exports = (win, app) => {
       const box65 = await site(0, 'box.value'); const pr65 = await site(0, 'window.presses'); const a65b = await recv(0);
       await site(0, `box.value = ''; true`);
       check('65. Box changes right before Send: not pressed, box left as it is', blk65 && /plus Justin added this$/.test(box65) && pr65 === 0 && a65b === a65, JSON.stringify({ blk65, presses: pr65, boxEnd: box65.slice(-24) }));
+
+      // ---- 66. Justin adds his own file while the relay's upload is going in: nothing is sent ----
+      await reset();
+      const b66 = await recv(1);
+      await site(1, 'window.presses = 0; true');
+      await js(`window.__jpAfterAttach = async (i) => { if (i === 1) { await run(panes[1], () => { const c = document.createElement('div'); c.setAttribute('data-testid', 'attachment-chip'); c.className = 'justin-file'; c.textContent = 'justin-site-photo.jpg'; box.after(c); return true; }); window.__jpAfterAttach = null; } }; true`);
+      await site(0, `post(protocol('661', 'See the attached list.\\nFILE START: list661.txt\\nitems\\nFILE END'))`);
+      const blk66 = await waitFor(`/isn't empty|only took part|changed it/.test(R.blocker)`, 90000);
+      const pr66 = await site(1, 'window.presses'); const j66 = await site(1, `!!document.querySelector('.justin-file')`); const b66b = await recv(1);
+      check("66. An extra attachment appears during upload: not sent, Justin's file untouched", blk66 && pr66 === 0 && j66 && b66b === b66, JSON.stringify({ blk66, presses: pr66, justinFile: j66, blocker: (await js('R.blocker')).slice(0, 70) }));
+
+      // ---- 67. Our upload chip is swapped for a different file (same count): not sent ----
+      await reset();
+      const b67 = await recv(1);
+      await site(1, 'window.presses = 0; true');
+      await js(`window.__jpAfterAttach = async (i) => { if (i === 1) { await run(panes[1], () => { document.querySelectorAll('.upload-chip').forEach((c) => { c.textContent = 'other-drawing.pdf'; }); return true; }); window.__jpAfterAttach = null; } }; true`);
+      await site(0, `post(protocol('671', 'See the attached list.\\nFILE START: list671.txt\\nitems\\nFILE END'))`);
+      const blk67 = await waitFor(`/isn't empty|only took part|changed it/.test(R.blocker)`, 90000);
+      const pr67 = await site(1, 'window.presses'); const b67b = await recv(1);
+      check('67. Attachment swapped for another file: not sent', blk67 && pr67 === 0 && b67b === b67, JSON.stringify({ blk67, presses: pr67 }));
+
+      // ---- 68. Send is a non-button element that does submit: exactly one press, confirmed, no backup presses ----
+      await reset();
+      const a68 = await recv(0);
+      await site(0, `if (!document.getElementById('sendspan')) { const sp = document.createElement('span'); sp.id = 'sendspan'; sp.textContent = 'send'; sp.onclick = () => send(); document.body.appendChild(sp); } window.presses = 0; true`);
+      await js(`settings.adapters['localhost:8001'].send0 = settings.adapters['localhost:8001'].send; settings.adapters['localhost:8001'].send = '#sendspan'; true`);
+      await site(1, `post(protocol('681', 'Non-button send test'))`);
+      const ok68 = await waitFor(`(R.ledger.find(e => e.from === 1 && e.aiNum === '681') || {}).state === 'awaiting'`, 60000);
+      await sleep(4000);
+      const pr68 = await site(0, 'window.presses'); const a68b = await recv(0);
+      await js(`settings.adapters['localhost:8001'].send = settings.adapters['localhost:8001'].send0; true`);
+      check('68. Non-button Send that submits: one press, confirmed, no backup presses', ok68 && pr68 === 1 && a68b === a68 + 1, JSON.stringify({ ok68, presses: pr68, received: a68b - a68 }));
 
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);

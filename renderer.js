@@ -215,10 +215,10 @@ function pgComposer(sel, msgSel) {
   for (let d = 0; d < 6 && region.parentElement && !hasMsg(region.parentElement); d++) region = region.parentElement;
   const f = el.closest('form'); if (f && !hasMsg(f) && f.contains(region) === false) region = f;
   const chipSel = '[data-testid*="attachment" i], [data-testid*="file-tile" i], [data-testid*="pasted" i], button[aria-label*="Remove file" i], button[aria-label*="Remove attachment" i], button[aria-label*="Remove pasted" i]';
-  let chips = 0;
-  try { chips = [...region.querySelectorAll(chipSel)].filter(vis).filter((c) => !c.closest(MSG)).length; } catch (e) {}
-  if (!chips && /Show in text field|Pasted (text|content)/i.test(region.innerText || '')) chips = 1;
-  return { text: text.trim(), chips };
+  let chips = 0, chipTexts = [];
+  try { const cs = [...region.querySelectorAll(chipSel)].filter(vis).filter((c) => !c.closest(MSG)); chips = cs.length; chipTexts = cs.map((c) => (c.innerText || c.getAttribute('aria-label') || c.getAttribute('title') || '').trim()); } catch (e) {}
+  if (!chips && /Show in text field|Pasted (text|content)/i.test(region.innerText || '')) { chips = 1; chipTexts = ['Pasted text']; }
+  return { text: text.trim(), chips, chipTexts };
 }
 function pgTypeFallback(sel, text) {
   const vis = (e) => e.getClientRects().length > 0;
@@ -338,7 +338,7 @@ function pgKeyEnter(sel) {
   for (const type of ['keydown', 'keypress', 'keyup']) el.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
   return true;
 }
-function pgSendIfExact(inSel, sendSel, want, wantChips, msgSel, noClick) {
+function pgSendIfExact(inSel, sendSel, want, wantNames, msgSel, noClick) {
   const vis = (e) => e.getClientRects().length > 0;
   let el;
   try { el = [...document.querySelectorAll(inSel)].filter(vis).pop(); } catch (e) { return 'mismatch'; }
@@ -351,9 +351,19 @@ function pgSendIfExact(inSel, sendSel, want, wantChips, msgSel, noClick) {
   let region = el;
   for (let d = 0; d < 6 && region.parentElement && !hasMsg(region.parentElement); d++) region = region.parentElement;
   const chipSel = '[data-testid*="attachment" i], [data-testid*="file-tile" i], [data-testid*="pasted" i], button[aria-label*="Remove file" i], button[aria-label*="Remove attachment" i], button[aria-label*="Remove pasted" i]';
-  let chips = 0;
-  try { chips = [...region.querySelectorAll(chipSel)].filter(vis).filter((c) => !c.closest(MSG)).length; } catch (e) {}
-  if (canon !== want || chips !== wantChips) return 'mismatch';
+  let texts = [];
+  try { texts = [...region.querySelectorAll(chipSel)].filter(vis).filter((c) => !c.closest(MSG)).map((c) => (c.innerText || c.getAttribute('aria-label') || c.getAttribute('title') || '').trim().toLowerCase()); } catch (e) {}
+  if (!texts.length && /Show in text field|Pasted (text|content)/i.test(region.innerText || '')) texts = ['pasted text'];
+  // Each chip must be exactly one of this delivery's files (whole name), and each file must have its chip
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const names = (wantNames || []).map((n) => String(n).toLowerCase());
+  const left = names.slice();
+  for (const t of texts) {
+    const k = left.findIndex((n) => new RegExp(`(^|[\\s·|,])${esc(n)}($|[\\s·|,])`).test(t));
+    if (k < 0) return 'mismatch'; // a chip that isn't ours (Justin's file, or text turned into an attachment)
+    left.splice(k, 1);
+  }
+  if (left.length || canon !== want) return 'mismatch';
   if (noClick) return 'ok';
   let bs;
   try { bs = [...document.querySelectorAll(sendSel)].filter(vis).filter((b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true'); } catch (e) { return false; }
@@ -685,6 +695,18 @@ async function pressEnter(wv) {
   await wv.sendInputEvent({ type: 'char', keyCode: '\r' });
   await wv.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
 }
+// Every chip in the box is one of this delivery's files (by whole name), and every file has its chip
+function chipsAreOurs(texts, names, count) {
+  if ((count || 0) !== (texts || []).length) return false;
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const left = (names || []).map((n) => String(n).toLowerCase());
+  for (const t of texts.map((x) => String(x).toLowerCase())) {
+    const k = left.findIndex((n) => new RegExp(`(^|[\\s·|,])${esc(n)}($|[\\s·|,])`).test(t));
+    if (k < 0) return false;
+    left.splice(k, 1);
+  }
+  return true; // (files still uploading may not show yet; Send itself requires all of them)
+}
 class PartialPaste extends Error { constructor(i) { super(`${label(i)}'s input box only took part of the message, so nothing was sent.`); } }
 class BoxNotEmpty extends Error { constructor(i) { super(`${label(i)}'s input box isn't empty (it may hold your own draft), so nothing was typed into it.`); } }
 // Text as the input box shows it, allowing only known editor changes: line endings and blank lines, non-breaking
@@ -696,7 +718,7 @@ function boxCanon(t) {
     .split('\n').map((l) => l.replace(/[ \t]+$/, '')).join('\n').replace(/\n{2,}/g, '\n').replace(/^\n+|\n+$/g, '');
 }
 const boxHasAll = (box, text) => boxCanon(box) === boxCanon(text); // the whole message, exactly
-async function typeAndSend(p, text, sendTries = 5, dest = '', single = false, ownChips = 0) {
+async function typeAndSend(p, text, sendTries = 5, dest = '', single = false, fileNames = []) {
   const a = adapterFor(p);
   if (!a || !a.input) throw new Error(`${p.label} isn't set up for this site. Click Teach.`);
   // A delivery is aimed at one conversation: if the pane is now showing a different chat, stop before touching it
@@ -707,7 +729,7 @@ async function typeAndSend(p, text, sendTries = 5, dest = '', single = false, ow
   // The box must be empty before we type (apart from the attachments this delivery just added): anything else may be
   // Justin's, so it is never cleared or typed over
   const before = (await composer()) || { chips: 0 };
-  if (norm(await run(p, pgInputText, a.input)) || before.chips !== ownChips) throw new BoxNotEmpty(p.i);
+  if (norm(await run(p, pgInputText, a.input)) || !chipsAreOurs(before.chipTexts || [], fileNames, before.chips)) throw new BoxNotEmpty(p.i);
   const f = await run(p, pgFocusInput, a.input, false);
   if (!f.ok) throw new Error(`${p.label}: ${f.error}`);
   await sleep(150);
@@ -728,79 +750,39 @@ async function typeAndSend(p, text, sendTries = 5, dest = '', single = false, ow
       if (k) await sleep(900); // big pastes can take a moment to render
       const c0 = (await composer()) || { chips: 0 };
       const txt = await run(p, pgInputText, a.input);
-      ok = c0.chips > ownChips ? c0.chips === ownChips + 1 && !norm(txt) : c0.chips === ownChips && boxHasAll(txt, text);
-      if (ok) R.chipped[p.i] = c0.chips > ownChips;
+      // Our whole text, and exactly our own files as attachments. Text the site turned into an attachment can't be
+      // identified as ours, so that's a mismatch too (long text is typed in to avoid it).
+      ok = chipsAreOurs(c0.chipTexts || [], fileNames, c0.chips) && boxHasAll(txt, text);
     }
     if (!ok) { sameChat(true); throw new PartialPaste(p.i); }
   }
-  // What the box must hold at the moment of Send: our exact text, or (if the site made one) just our chip
-  const wantText = R.chipped[p.i] ? '' : boxCanon(text), wantChips = ownChips + (R.chipped[p.i] ? 1 : 0);
+  const wantText = boxCanon(text);
   if (window.__jpBeforeSend) await window.__jpBeforeSend(p.i); // test hook: Justin types between the check and Send
   let clicked = false;
-  const comp = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
-  if (comp && comp.chips > ownChips) { sendTries = Math.max(sendTries, 40); setPhase(`${p.label} turned the long text into an attachment; waiting for it to load before sending`); }
+  if (fileNames.length) sendTries = Math.max(sendTries, 40); // uploads can keep Send disabled for a while
   const msgSel = [a.reply, a.user].filter(Boolean).join(', ');
   // The check of the box and the click happen in one page action: nothing can change in between
   if (a.send) for (let k = 0; k < sendTries && !clicked; k++) {
     sameChat(true);
-    clicked = await run(p, pgSendIfExact, a.input, a.send, wantText, wantChips, msgSel, false);
+    clicked = await run(p, pgSendIfExact, a.input, a.send, wantText, fileNames, msgSel, false);
     if (clicked === 'mismatch') throw new PartialPaste(p.i); // the box changed: nothing pressed, nothing touched
     if (!clicked) await sleep(500);
   }
   if (clicked) pressed = true;
   if (!clicked) {
     sameChat(true); p.wv.focus(); await run(p, pgFocusInput, a.input, false); sameChat(true);
-    if ((await run(p, pgSendIfExact, a.input, '', wantText, wantChips, msgSel, true)) !== 'ok') throw new PartialPaste(p.i); // checked right before the key press
+    if ((await run(p, pgSendIfExact, a.input, '', wantText, fileNames, msgSel, true)) !== 'ok') throw new PartialPaste(p.i); // checked right before the key press
     pressed = true; await pressEnter(p.wv);
   }
   await sleep(1200);
   await sleep(lagGuard(p));
-  const c1 = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
-  // A chip left in the box after a real button press may be the send still processing: never press again here
-  // (the delivery check decides, with at most one retry). Only a press on something that isn't a button gets backups.
-  if (!single && clicked === 'other' && !(c1 && c1.chips) && destState(p.i, dest) === 'same') { await pushSend(p, text, r0 ? r0.userCount : -1, dest, true); }
-  else sameChat(true); // provisional (a new chat got its id): no more presses; the delivery check decides // a real button or Enter: trust it (reconcile checks later)
+  // Any click is a send attempt (even on something that isn't a button): never press again here. If it didn't take,
+  // the delivery check finds the message still in the box and the one guarded retry handles it.
+  sameChat(true);
   if (document.hasFocus() && document.activeElement && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)) window.api.hostFocus(); // give typing back to you (only in the window you're using)
   return { clicked };
 }
-// Press send for content that is still sitting in the box: taught button, then Enter, then the site's built-in send button
-async function pushSend(p, sentText, baseUser = -1, dest, afterClick = true) {
-  const a = adapterFor(p);
-  const sameChat = () => {
-    const st = destState(p.i, dest);
-    if (st === 'moved' || (st === 'provisional' && !afterClick) || R.private[p.i]) throw new DestChanged(p.i, true, afterClick);
-    return st === 'same';
-  };
-  const head = sentText ? norm(sentText).slice(0, 40) : '';
-  const still = async () => {
-    const r = await readPane(p.i);
-    if (r && (r.busy || (baseUser >= 0 && r.userCount > baseUser))) return false; // it went through (AI working / your message appeared)
-    const c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', '));
-    if (!c) return false;
-    if (c.chips) return true;
-    return !!c.text && (!head || norm(c.text).startsWith(head.slice(0, Math.min(head.length, norm(c.text).length))));
-  };
-  const tries = [
-    ['send button', async () => a.send && run(p, pgClickSend, a.send)],
-    ['taught send button', async () => a.taughtSend && a.taughtSend !== a.send && run(p, pgClickSend, a.taughtSend)],
-    ['Enter in the box', async () => run(p, pgKeyEnter, a.input)],
-    ['Enter key', async () => { p.wv.focus(); await run(p, pgFocusInput, a.input, false); if (!sameChat()) return false; await pressEnter(p.wv); return true; }],
-    ['any send button', async () => run(p, pgClickSend, 'button[data-testid="send-button"], button[aria-label="Send message" i], button[aria-label="Send" i], button[type="submit"]')]
-  ];
-  const log = [];
-  for (const [name, fn] of tries) {
-    if (!(await still())) { R.sendNote[p.i] = `${new Date().toLocaleTimeString()} sent (${log.length ? log.join(', ') + ' → ' : ''}ok)`; return true; }
-    if (!sameChat()) break; // never press send in a different (or not yet confirmed) chat
-    let did = false; try { did = !!(await fn()); } catch {}
-    log.push(did ? name : name + ' (not found)');
-    if (did) await sleep(1500);
-  }
-  const ok = !(await still());
-  R.sendNote[p.i] = `${new Date().toLocaleTimeString()} ${ok ? 'sent' : 'NOT sent'} after: ${log.join(', ')}`;
-  return ok;
-}
-// Press send again only when the text is still sitting in the box (so it can't be a double submit)
-async function pressSendAgain(p, text, baseUser, dest) { return pushSend(p, text, baseUser, dest, true); }
+// (The old unguarded backup presses are gone: every press checks the box first, and at most one guarded retry follows.)
 const lagGuard = () => 1500; // give a slow site a moment to clear its box before backups kick in
 async function waitForReply(p, before, sent, abortable) {
   const a = adapterFor(p);
@@ -843,8 +825,7 @@ async function sendAndWait(i, text, abortable = true, files = []) {
     if (!r.ok) throw new Error(`${p.label}: couldn't attach ${f.name} (${r.error})`);
     await sleep(2500); // let the site finish uploading
   }
-  const own = files.length ? ((await run(p, pgComposer, a.input, msgSel)) || { chips: 0 }).chips : 0;
-  await typeAndSend(p, text, files.length ? 40 : 5, '', false, own);
+  await typeAndSend(p, text, files.length ? 40 : 5, '', false, files.map((f) => f.name));
   setPhase(`Waiting for ${p.label}`);
   const out = await waitForReply(p, before, text, abortable);
   setPhase(R.on ? R.phase : 'Off');
@@ -1495,10 +1476,10 @@ async function pressOnce(p, dest, wantText) {
   const a = adapterFor(p);
   const msgSel = [a.reply, a.user].filter(Boolean).join(', ');
   // With wantText, the box is checked and the button pressed in one page action
-  const click = async (sel) => { if (wantText == null) return run(p, pgClickSend, sel); const c = await run(p, pgSendIfExact, a.input, sel, wantText, 0, msgSel, false); if (c === 'mismatch') throw new PartialPaste(p.i); return c; };
+  const click = async (sel) => { if (wantText == null) return run(p, pgClickSend, sel); const c = await run(p, pgSendIfExact, a.input, sel, wantText, [], msgSel, false); if (c === 'mismatch') throw new PartialPaste(p.i); return c; };
   if (a.send && await click(a.send)) return true;
   if (a.taughtSend && a.taughtSend !== a.send && await click(a.taughtSend)) return true;
-  if (wantText != null && (await run(p, pgSendIfExact, a.input, '', wantText, 0, msgSel, true)) !== 'ok') throw new PartialPaste(p.i);
+  if (wantText != null && (await run(p, pgSendIfExact, a.input, '', wantText, [], msgSel, true)) !== 'ok') throw new PartialPaste(p.i);
   return !!(await run(p, pgKeyEnter, a.input));
 }
 async function markSubmitted(e) {
@@ -1598,11 +1579,11 @@ async function sendOnly(i, text, files = [], maxWaitMs, dest = '') {
     if (!r.ok) throw new Error(`${p.label}: couldn't attach ${f.name} (${r.error})`);
     await sleep(2500);
   }
+  if (window.__jpAfterAttach) await window.__jpAfterAttach(i); // test hook: something else lands in the box during upload
   sameChat();
   R.lastSent[i] = norm(text).slice(0, 60);
   noteSent(i, text);
-  const own = files.length ? ((await run(p, pgComposer, a.input, msgSel)) || { chips: 0 }).chips : 0; // our uploads, shown in the box
-  return typeAndSend(p, text, files.length ? 40 : 5, dest, false, own);
+  return typeAndSend(p, text, files.length ? 40 : 5, dest, false, files.map((f) => f.name)); // only these attachments may be in the box
 }
 
 // One plain status line for the moderator and the debug report: working / waiting / recovering / stuck
@@ -2362,7 +2343,7 @@ async function runDoctor(auto = false) {
     // 5. Delivery
     if (fl && (fl.state === 'queued' || fl.state === 'uncertain')) {
       let stuck = false; try { const c = await run(panes[fl.to], pgComposer, adapterFor(panes[fl.to]).input, ''); stuck = c && (c.chips || c.text); } catch {}
-      add('problem', 'Message delivery', stuck ? `${label(fl.from)} RESPONSE ${fl.num || '?'} is sitting unsent in ${aiShort(fl.to)}'s box.` : `Not sure ${label(fl.from)} RESPONSE ${fl.num || '?'} reached ${aiShort(fl.to)}.`, '', stuck ? [['Press send', () => pushSend(panes[fl.to], fl.out, fl.base.userCount, fl.destId, true).catch((err) => note(err.message, true))]] : [['It arrived', () => runTool('resolve_delivery', { action: 'mark_arrived' })], ['Resend', () => runTool('resolve_delivery', { action: 'resend' })]]);
+      add('problem', 'Message delivery', stuck ? `${label(fl.from)} RESPONSE ${fl.num || '?'} is sitting unsent in ${aiShort(fl.to)}'s box.` : `Not sure ${label(fl.from)} RESPONSE ${fl.num || '?'} reached ${aiShort(fl.to)}.`, '', stuck ? [['Press send', () => pressOnce(panes[fl.to], fl.destId, fl.fileCount ? null : boxCanon(fl.out)).catch((err) => note(err.message, true))]] : [['It arrived', () => runTool('resolve_delivery', { action: 'mark_arrived' })], ['Resend', () => runTool('resolve_delivery', { action: 'resend' })]]);
     } else add('ok', 'Message delivery', fl ? `${fl.num || 'last message'} reached ${aiShort(fl.to)} ${fmtTime(fl.awaitingAt || fl.queuedAt)}` : 'nothing in flight');
     // 6. Reply format
     if (fl && fl.state === 'awaiting' && !working[fl.to]) {

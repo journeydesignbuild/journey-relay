@@ -451,7 +451,9 @@ module.exports = (win, app) => {
       await site(1, `cfg.swallow = false; addUser('Thanks'); true`);
       const blk34 = await waitFor(`/can't match/.test(R.blocker)`, 40000);
       const st34 = await js(`(R.ledger.find(e => e.from === 0 && e.aiNum === '341') || {}).state`);
-      check('34. "Thanks" after a file send is not taken as the delivery', unc34 && blk34 && st34 === 'uncertain', JSON.stringify({ unc34, blk34, st34 }));
+      const dbg34 = await js(`JSON.stringify({ b: R.blocker, ph: ($('#phase') || {}).textContent, err: errors.slice(-3), fl: (({ state, attempts, fileCount }) => ({ state, attempts, fileCount }))(inflight() || {}) })`);
+      const comp34 = await site(1, `JSON.stringify({ box: box.value.slice(0, 40), chips: document.querySelectorAll('[data-testid=attachment-chip]').length, presses: window.presses, pend: pendingFiles })`);
+      check('34. "Thanks" after a file send is not taken as the delivery', unc34 && blk34 && st34 === 'uncertain', JSON.stringify({ unc34, blk34, st34, dbg34, comp34 }));
 
       // ---- 35. Drive write fails, local save works: kept on this computer, but nothing is sent ----
       await sleep(2000);
@@ -511,7 +513,7 @@ module.exports = (win, app) => {
       const a39b = await recv(0);
       check('39. Saved-but-never-sent delivery resumes once', ok39 && a39b === a39 + 1, JSON.stringify({ ok39, sent: a39b - a39 }));
 
-      const reset = async () => { for (const i of [0, 1]) await site(i, `box.value = ''; document.querySelectorAll('[data-testid=attachment-chip]').forEach((c) => c.remove()); chip = null; sendBtn().disabled = false; true`); await js(`(async () => { for (const i of [0, 1]) { const r = await readPane(i); if (r && r.key) knownAdd(i, r.key); } { const f = inflight(); if (f) await setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; R.waitingOn = null; R.private = [false, false]; panes.forEach((p) => p.showPriv()); setRelay(true); return true; })()`); await sleep(2500); };
+      const reset = async () => { for (const i of [0, 1]) await site(i, `box.value = ''; document.querySelectorAll('[data-testid=attachment-chip]').forEach((c) => c.remove()); chip = null; pendingFiles = []; sendBtn().disabled = false; true`); await js(`(async () => { for (const i of [0, 1]) { const r = await readPane(i); if (r && r.key) knownAdd(i, r.key); } { const f = inflight(); if (f) await setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; R.waitingOn = null; R.private = [false, false]; panes.forEach((p) => p.showPriv()); setRelay(true); return true; })()`); await sleep(2500); };
 
       // ---- 40. Chat switched to Private while a delivery waits to be sent: nothing goes in, message held ----
       await reset();
@@ -786,6 +788,37 @@ module.exports = (win, app) => {
       const blk62 = await waitFor(`/can't match/.test(R.blocker)`, 40000);
       const st62 = await js(`(R.ledger.find(e => e.from === 0 && e.aiNum === '621') || {}).state`);
       check('62. Similar file name on a different message: not confirmed', unc62 && blk62 && st62 === 'uncertain', JSON.stringify({ unc62, blk62, st62 }));
+
+      // ---- 63. The relay's own upload shows as a chip in the box before Send: the delivery still goes through ----
+      await reset();
+      const b63 = await recv(1);
+      await site(1, 'window.chipsAtSend = -1; true');
+      await site(0, `post(protocol('631', 'See the attached drawing list.\\nFILE START: list631.txt\\nA-101, A-201\\nFILE END'))`);
+      const ok63 = await waitFor(`(R.ledger.find(e => e.from === 0 && e.aiNum === '631') || {}).state === 'awaiting'`, 90000);
+      const chips63 = await site(1, 'window.chipsAtSend'); const b63b = await recv(1);
+      check('63. Own upload chip visible before Send: sent once and confirmed', ok63 && chips63 === 1 && b63b === b63 + 1 && !(await js('R.blocker')), JSON.stringify({ ok63, chipsAtSend: chips63, received: b63b - b63 }));
+
+      // ---- 64. Justin starts typing after the empty-box check, just before the paste: nothing typed over, nothing sent ----
+      await reset();
+      const b64 = await recv(1);
+      await site(1, 'window.presses = 0; true');
+      await js(`window.__jpBeforePaste = async (i) => { if (i === 1) { await run(panes[1], () => { box.value = 'Justin just started typing'; return true; }); window.__jpBeforePaste = null; } }; true`);
+      await site(0, `post(protocol('641', 'Race with Justin typing before the paste'))`);
+      const blk64 = await waitFor(`/isn't empty/.test(R.blocker)`, 60000);
+      const box64 = await site(1, 'box.value'); const pr64 = await site(1, 'window.presses'); const b64b = await recv(1);
+      await site(1, `box.value = ''; true`);
+      check('64. Justin types between the empty-box check and the paste: his text untouched, nothing sent', blk64 && box64 === 'Justin just started typing' && pr64 === 0 && b64b === b64, JSON.stringify({ blk64, box64, presses: pr64 }));
+
+      // ---- 65. Justin adds to the box between the final check and Send: the press doesn't happen ----
+      await reset();
+      const a65 = await recv(0);
+      await site(0, 'window.presses = 0; true');
+      await js(`window.__jpBeforeSend = async (i) => { if (i === 0) { await run(panes[0], () => { box.value += ' plus Justin added this'; return true; }); window.__jpBeforeSend = null; } }; true`);
+      await site(1, `post(protocol('651', 'Race with Justin typing before Send'))`);
+      const blk65 = await waitFor(`/only took part|changed it/.test(R.blocker)`, 60000);
+      const box65 = await site(0, 'box.value'); const pr65 = await site(0, 'window.presses'); const a65b = await recv(0);
+      await site(0, `box.value = ''; true`);
+      check('65. Box changes right before Send: not pressed, box left as it is', blk65 && /plus Justin added this$/.test(box65) && pr65 === 0 && a65b === a65, JSON.stringify({ blk65, presses: pr65, boxEnd: box65.slice(-24) }));
 
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);

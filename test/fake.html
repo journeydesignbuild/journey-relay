@@ -29,7 +29,8 @@ window.received = []; window.files = [];
 let n = 0, seq = 0;
 const box = document.getElementById('box'), thread = document.getElementById('thread'), stop = document.getElementById('stop');
 let pendingFiles = [];
-document.getElementById('up').addEventListener('change', async (e) => { for (const f of e.target.files) { window.files.push({ name: f.name, text: await f.text() }); pendingFiles.push(f.name); } });
+// Like ChatGPT / Claude: an upload shows as a chip in the composer until Send
+document.getElementById('up').addEventListener('change', async (e) => { for (const f of e.target.files) { window.files.push({ name: f.name, text: await f.text() }); pendingFiles.push(f.name); const c = document.createElement('div'); c.setAttribute('data-testid', 'attachment-chip'); c.className = 'upload-chip'; c.textContent = f.name; box.after(c); } });
 // A sent message shows its attachments as file chips (like ChatGPT / Claude)
 function addUser(t, names = []) { const u = document.createElement('div'); u.className = 'msg user'; const tx = document.createElement('div'); tx.textContent = t; u.appendChild(tx); for (const nm of names) { const f = document.createElement('div'); f.setAttribute('data-testid', 'file-attachment'); f.textContent = nm; u.appendChild(f); } thread.appendChild(u); trim(); }
 window.presses = 0;
@@ -38,7 +39,8 @@ function send() {
   if (sendBtn().disabled) return;
   if (cfg.deadClicks > 0) { cfg.deadClicks--; return; }                // the press didn't take
   if (cfg.navOnClick) { history.pushState({}, '', cfg.navOnClick); cfg.navOnClick = null; if (cfg.navDraft != null) box.value = cfg.navDraft; return; } // Justin opened another chat right as send was pressed
-  if (cfg.swallow) { box.value = ''; return; } // the site ate it: box empties, nothing appears
+  window.chipsAtSend = document.querySelectorAll('.upload-chip').length; document.querySelectorAll('.upload-chip').forEach((c) => c.remove()); // uploads leave the box on Send
+  if (cfg.swallow) { box.value = ''; pendingFiles = []; return; } // the site ate it: box empties, nothing appears
   let t = box.value;
   if (chip) { t = chip._text + (t ? '\n' + t : ''); chip.remove(); chip = null; }
   if (cfg.chipLinger) { const c = document.createElement('div'); c.setAttribute('data-testid', 'attachment-chip'); c.textContent = 'Pasted text · uploading'; box.after(c); setTimeout(() => c.remove(), cfg.chipLinger); cfg.chipLinger = 0; } // the site keeps showing the chip while it processes

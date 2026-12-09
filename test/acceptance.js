@@ -510,6 +510,68 @@ module.exports = (win, app) => {
       const a39b = await recv(0);
       check('39. Saved-but-never-sent delivery resumes once', ok39 && a39b === a39 + 1, JSON.stringify({ ok39, sent: a39b - a39 }));
 
+      const reset = async () => { await js(`(async () => { for (const i of [0, 1]) { const r = await readPane(i); if (r && r.key) knownAdd(i, r.key); } { const f = inflight(); if (f) await setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; R.waitingOn = null; R.private = [false, false]; panes.forEach((p) => p.showPriv()); setRelay(true); return true; })()`); await sleep(2500); };
+
+      // ---- 40. Chat switched to Private while a delivery waits to be sent: nothing goes in, message held ----
+      await reset();
+      await site(0, `stop.style.display = ''; true`); // ALPHA "working": the send waits
+      const a40 = await recv(0);
+      await site(1, `post(protocol('401', 'Private mid-send test'))`);
+      const q40 = await waitFor(`!!inflight() && inflight().aiNum === '401' && inflight().state === 'queued'`, 40000);
+      await js(`panes[0].sec.querySelector('.private').click(); true`);
+      await site(0, `stop.style.display = 'none'; true`);
+      const held40 = await waitFor(`R.held.some(h => /Private/.test(h.why))`, 30000);
+      await sleep(2000);
+      const a40b = await recv(0);
+      await js(`panes[0].sec.querySelector('.private').click(); true`);
+      check('40. Switched to Private during a queued send: nothing sent, message held', q40 && held40 && a40b === a40, JSON.stringify({ q40, held40, sent: a40b - a40 }));
+
+      // ---- 41. While waiting for ALPHA's answer, Justin types into ALPHA directly: that reply is held, the wait goes on ----
+      await reset();
+      const b41 = await recv(1);
+      await site(1, `post(protocol('411', 'Please review item 411.'))`);
+      const aw41 = await waitFor(`!!inflight() && inflight().aiNum === '411' && inflight().state === 'awaiting'`, 40000);
+      await site(0, `addUser('Justin typed this directly into ALPHA: unrelated question about lunch plans'); post('Lunch answer from ALPHA, nothing to do with item 411.'); true`);
+      const held41 = await waitFor(`R.held.some(h => /typed directly/.test(h.why))`, 40000);
+      const still41 = await js(`!!inflight() && inflight().aiNum === '411' && inflight().state === 'awaiting'`);
+      const b41b = await recv(1);
+      check('41. Reply to Justin\'s direct typing while awaiting: held, delivery still awaiting, nothing passed on', aw41 && held41 && still41 && b41b === b41, JSON.stringify({ aw41, held41, still41, sent: b41b - b41 }));
+
+      // ---- 42. New chat (no id) gets an id after the press, but only an OLD matching message is there: not bound, kept uncertain ----
+      await reset();
+      await site(0, `history.pushState({}, '', '/'); true`);
+      await sleep(1500);
+      const n42 = await js(`R.introduced[0] = true; pad3(R.nums[1] + 1)`);
+      await site(0, `addUser('BETA RESPONSE ${n42} START\\nProvisional prefix test body that is long enough to match'); cfg.navOnClick = '/c/prov1111prov2222'; true`);
+      const a42 = await recv(0);
+      await site(1, `post(protocol('421', 'Provisional prefix test body that is long enough to match'))`);
+      const blk42 = await waitFor(`/moved to a different chat while/.test(R.blocker)`, 60000);
+      const e42 = await js(`JSON.stringify((({ state, moved, destId }) => ({ state, moved, destId }))(R.ledger.find(e => e.from === 1 && e.aiNum === '421') || {}))`);
+      const a42b = await recv(0);
+      check('42. Old matching message in a new chat is not proof: not bound, kept uncertain', blk42 && /"state":"uncertain"/.test(e42) && /"moved":true/.test(e42) && /"destId":"url:/.test(e42) && a42b === a42, JSON.stringify({ blk42, e42, sent: a42b - a42 }));
+
+      // ---- 43. Delayed acknowledgment while the chip lingers in the box: never pressed twice ----
+      await reset();
+      const a43 = await recv(0);
+      await site(0, `cfg.chipOver = 50; cfg.lag = 5000; cfg.chipLinger = 8000; true`);
+      await site(1, `post(protocol('431', 'Long enough text to become an attachment chip in ALPHA for the delayed acknowledgment test'))`);
+      const ok43 = await waitFor(`(R.ledger.find(e => e.from === 1 && e.aiNum === '431') || {}).state === 'awaiting'`, 90000);
+      await sleep(3000);
+      const a43b = await recv(0);
+      await site(0, `cfg.chipOver = 0; cfg.lag = 0; true`);
+      check('43. Delayed acknowledgment with a lingering chip: sent once, confirmed', ok43 && a43b === a43 + 1, JSON.stringify({ ok43, sent: a43b - a43 }));
+
+      // ---- 44. A blocking question in a reply with no START line still pauses the relay ----
+      await reset();
+      const a44 = await recv(0);
+      await site(1, `post('Here is my take on the hardware.\\nUSER QUESTION: blocking - which door hardware finish do you want?')`);
+      const off44 = await waitFor(`!R.on && /blocking question/.test(chatLog.map(m => m.text).join(' '))`, 40000);
+      const q44 = await js(`questions.some(q => /door hardware finish/.test(q.text))`);
+      const held44 = await js(`R.held.some(h => /blocking/.test(h.why))`);
+      await sleep(2000);
+      const a44b = await recv(0);
+      check('44. Blocking question without START: question card, message held, relay paused', off44 && q44 && held44 && a44b === a44, JSON.stringify({ off44, q44, held44, sent: a44b - a44 }));
+
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);
       console.log('Ledger states: ' + states);

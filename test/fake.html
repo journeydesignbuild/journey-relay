@@ -37,6 +37,7 @@ function send() {
   if (cfg.swallow) { box.value = ''; return; } // the site ate it: box empties, nothing appears
   let t = box.value;
   if (chip) { t = chip._text + (t ? '\n' + t : ''); chip.remove(); chip = null; }
+  if (cfg.chipLinger) { const c = document.createElement('div'); c.setAttribute('data-testid', 'attachment-chip'); c.textContent = 'Pasted text · uploading'; box.after(c); setTimeout(() => c.remove(), cfg.chipLinger); cfg.chipLinger = 0; } // the site keeps showing the chip while it processes
   if (!t.trim()) return;
   window.received.push(t);
   if (cfg.lag) setTimeout(() => { box.value = ''; addUser(t); }, cfg.lag);

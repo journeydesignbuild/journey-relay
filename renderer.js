@@ -260,13 +260,21 @@ function pgPaste(sel, text, requireEmpty) {
     if (inner) el = inner;
   }
   // Checked in the same page action as the write, so nothing Justin types can slip in between
-  if (requireEmpty && ((/^(TEXTAREA|INPUT)$/.test(el.tagName) ? el.value : el.innerText) || '').trim()) return { ok: false, notEmpty: true };
+  const had = ((/^(TEXTAREA|INPUT)$/.test(el.tagName) ? el.value : el.innerText) || '');
+  if (requireEmpty === true && had.trim()) return { ok: false, notEmpty: true };
   el.focus();
+  let cleared = '';
+  if (requireEmpty === 'clear' && had.trim()) { // Justin's rule: the relay overwrites whatever is in the box (it's saved to the log first)
+    cleared = had;
+    if (/^(TEXTAREA|INPUT)$/.test(el.tagName)) { const d0 = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value'); d0.set.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); }
+    else { try { document.execCommand('selectAll', false, null); document.execCommand('delete', false, null); } catch (e) {} }
+    if (((/^(TEXTAREA|INPUT)$/.test(el.tagName) ? el.value : el.innerText) || '').trim()) return { ok: false, notEmpty: true };
+  }
   if (/^(TEXTAREA|INPUT)$/.test(el.tagName)) {
     const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
     d.set.call(el, text);
     el.dispatchEvent(new Event('input', { bubbles: true }));
-    return { ok: true, how: 'set' };
+    return { ok: true, how: 'set', cleared };
   }
   // Long text: insert it as typed text, so sites don't turn it into an attachment chip that can't be matched afterwards
   if (text.length > 2500) {
@@ -274,7 +282,7 @@ function pgPaste(sel, text, requireEmpty) {
     const want = al(text);
     try { document.execCommand('insertText', false, text); } catch (e) {}
     const got = al(el.innerText);
-    if (got.length >= want.length * 0.97 && got.includes(want.slice(-40))) return { ok: true, how: 'insertText-long' };
+    if (got.length >= want.length * 0.97 && got.includes(want.slice(-40))) return { ok: true, how: 'insertText-long', cleared };
     // Only part went in: take it all back out, then try a normal paste below (the send step checks the box again)
     try { el.focus(); document.execCommand('selectAll', false, null); document.execCommand('delete', false, null); } catch (e) {}
   }
@@ -285,9 +293,9 @@ function pgPaste(sel, text, requireEmpty) {
   el.dispatchEvent(ev);
   if (!ev.defaultPrevented && !(el.innerText || '').trim()) {
     document.execCommand('insertText', false, text);
-    return { ok: true, how: 'insertText' };
+    return { ok: true, how: 'insertText', cleared };
   }
-  return { ok: true, how: 'paste' };
+  return { ok: true, how: 'paste', cleared };
 }
 function pgAttach(name, content, type) {
   const inputs = [...document.querySelectorAll('input[type="file"]')];
@@ -742,7 +750,12 @@ function noteBoxMismatch(i, box, text) {
   const show = (x) => JSON.stringify(x.slice(Math.max(0, k - 50), k + 60));
   lastBoxMismatch = `${new Date().toLocaleTimeString()} ${label(i)}: message ${A.length} chars, box ${B.length} chars, first difference at ${k}\n    message: ${show(A)}\n    box:     ${show(B)}`;
 }
-class BoxNotEmpty extends Error { constructor(i) { super(`${label(i)}'s input box isn't empty (it may hold your own draft), so nothing was typed into it.`); } }
+// Text the relay typed over in a box (Justin's draft or a site's suggestion): kept in the log so nothing is lost
+function savedOverwrite(i, t) {
+  addLog({ who: label(i), text: `Typed over what was in ${label(i)}'s box (kept here): ${String(t).trim()}`, kind: 'note' });
+  note(`${label(i)}'s box had text in it, so I replaced it to keep the relay going. What was there is saved in the log.`);
+}
+class BoxNotEmpty extends Error { constructor(i) { super(`${label(i)}'s input box has an attachment I didn't add (or couldn't be cleared), so nothing was typed into it.`); } }
 // Text as the input box shows it, allowing only known editor changes: line endings and blank lines, non-breaking
 // spaces, runs of spaces, and list markers an editor may turn into bullets. Every other character must match.
 function boxCanon(t) {
@@ -766,7 +779,7 @@ async function typeAndSend(p, text, sendTries = 5, dest = '', single = false, fi
   // The box must be empty before we type (apart from the attachments this delivery just added): anything else may be
   // Justin's, so it is never cleared or typed over
   const before = (await composer()) || { chips: 0 };
-  if (norm(await run(p, pgInputText, a.input)) || !chipsAreOurs(before.chipTexts || [], fileNames, before.chips)) throw new BoxNotEmpty(p.i);
+  if (!chipsAreOurs(before.chipTexts || [], fileNames, before.chips)) throw new BoxNotEmpty(p.i); // text in the box is overwritten below; unknown attachments are not
   const f = await run(p, pgFocusInput, a.input, false);
   if (!f.ok) throw new Error(`${p.label}: ${f.error}`);
   await sleep(150);
@@ -774,8 +787,9 @@ async function typeAndSend(p, text, sendTries = 5, dest = '', single = false, fi
   const r0 = await readPane(p.i);
   sameChat(false);
   if (window.__jpBeforePaste) await window.__jpBeforePaste(p.i); // test hook: Justin starts typing right here
-  const r = await run(p, pgPaste, a.input, text, true); // re-checks the box is empty in the same step as the write
+  const r = await run(p, pgPaste, a.input, text, 'clear'); // clears whatever is in the box in the same step as the write
   if (r && r.notEmpty) throw new BoxNotEmpty(p.i);
+  if (r && r.cleared && norm(r.cleared)) savedOverwrite(p.i, r.cleared);
   if (!r.ok) throw new Error(`${p.label}: couldn't paste into the input box`);
   await sleep(600);
   sameChat(true);
@@ -856,7 +870,7 @@ async function sendAndWait(i, text, abortable = true, files = []) {
   // Check for Justin's draft BEFORE attaching anything; afterwards the attachments this delivery adds are expected
   const msgSel = [a.reply, a.user].filter(Boolean).join(', ');
   const c00 = (await run(p, pgComposer, a.input, msgSel)) || { chips: 0 };
-  if (norm(await run(p, pgInputText, a.input)) || c00.chips) throw new BoxNotEmpty(i);
+  if (c00.chips) throw new BoxNotEmpty(i); // leftover text is overwritten when we paste; unknown attachments are not
   for (const f of files) {
     const r = await run(p, pgAttach, f.name, f.content, mimeFor(f.name));
     if (!r.ok) throw new Error(`${p.label}: couldn't attach ${f.name} (${r.error})`);
@@ -1154,12 +1168,23 @@ const headMatches = (e, r) => {
 
 // Is this reply the answer to that delivery? Its chat's latest sent message must be that delivery's own text.
 // (A site that can't show sent messages can't tell: the reply is taken as the answer, as before.)
+// The reply's RESPONDING TO line names this delivery ("RESPONDING TO CLAUDE 001")
+function namesDelivery(fl, text) {
+  const pt = parseTurn(text || '');
+  return !!(pt && pt.respondingTo && fl.num && pt.respondingTo.name === aiName(fl.from).toUpperCase() && +pt.respondingTo.num === +fl.num);
+}
+let lastSentCheck = '';
+function noteSentCheck(e, r, why) {
+  const h = (x) => JSON.stringify(norm(x || '').slice(0, 80));
+  lastSentCheck = `${new Date().toLocaleTimeString()} ${label(e.to)} (${why}): sent messages before ${e.base.userCount}, now ${r.userCount}\n    last sent now: ${h(r.userLast)}\n    last sent before: ${h(e.base.userLast)}\n    ours: ${h(e.out)}`;
+}
 function answersDelivery(fl, r) {
   if (!r || r.userCount < 0) return false; // can't see what this reply answers: the delivery stays open
   if (headMatches(fl, r)) return true;
-  // The reply itself names this delivery ("RESPONDING TO CLAUDE 001"): that is the relay's own pairing line
-  const pt = parseTurn(r.text || '');
-  if (pt && pt.respondingTo && fl.num && pt.respondingTo.name === aiName(fl.from).toUpperCase() && +pt.respondingTo.num === +fl.num) return true;
+  if (namesDelivery(fl, r.text)) return true; // the reply's own RESPONDING TO line names this delivery
+  // The page shows no new sent message at all (some sites' sent messages can't be read reliably): nothing says this
+  // reply answers anything else, so it's the answer. A NEW sent message that isn't ours still means Justin typed there.
+  if (fl.out && userEvidence(fl, r) === 'none') { noteSentCheck(fl, r, 'no new sent message seen; reply taken as the answer'); return true; }
   if (fl.nudgeHead && norm(r.userLast || '').startsWith(fl.nudgeHead.slice(0, 40))) return true; // our re-ask for this same delivery
   if (settings.chipProof && fl.chipped && r.userChip) return true;
   return false;
@@ -1424,7 +1449,7 @@ async function submit(e) {
     if (err instanceof PartialPaste || err instanceof BoxNotEmpty) {
       e.attempts--; await setState(e, 'captured'); // nothing was pressed; the full message is kept
       block(err instanceof BoxNotEmpty
-        ? `${label(e.to)}'s input box isn't empty (it may hold your own draft), so I didn't type ${label(e.from)} RESPONSE ${e.num || '?'} into it. Clear or send what's there, then tell the moderator "resend".`
+        ? `${label(e.to)}'s input box has an attachment I didn't add (or text I couldn't clear), so I didn't type ${label(e.from)} RESPONSE ${e.num || '?'} into it. Remove it, then tell the moderator "resend".`
         : `${label(e.to)}'s input box only took part of ${label(e.from)} RESPONSE ${e.num || '?'} (or changed it), so I sent nothing and left the box as it is. Clear the box; the full message is kept: tell the moderator "resend".`);
       return;
     }
@@ -1563,11 +1588,17 @@ async function reconcile(e, r) {
   // The destination's sent messages come first: an unrelated new message (Justin typing there) must not count as ours,
   // even though the AI is now busy answering it
   const ev = e.out ? userEvidence(e, r) : 'none';
+  // The destination already answered, naming this delivery: it arrived (files still have to show)
+  if (!r.busy && isNewReplyFor(e, r) && (namesDelivery(e, r.text) || (ev === 'none' && r.userCount >= 0)) && (!e.fileCount || ev === 'match')) {
+    if (ev !== 'match') noteSentCheck(e, r, 'paired by RESPONDING TO');
+    await markSubmitted(e); note(`Checked ${label(e.to)}: it has answered since ${label(e.from)} ${e.num || ''} went in, so the message arrived.`); return;
+  }
   if (ev === 'nofiles') {
     block(`${label(e.from)} RESPONSE ${e.num || '?'} arrived in ${label(e.to)}, but I can't see its attachment${e.fileCount > 1 ? 's' : ''} (${(e.fileNames || []).join(', ')}) on it. Look at ${label(e.to)}: tell the moderator "it arrived" if they're there, or attach them yourself.`);
     return;
   }
   if (ev === 'other' || ev === 'unreadable') {
+    noteSentCheck(e, r, ev);
     block(`${label(e.to)} shows a new message I can't match to ${label(e.from)} RESPONSE ${e.num || '?'}. Look at ${label(e.to)} and tell the moderator "it arrived" or "resend".`);
     return;
   }
@@ -1576,6 +1607,9 @@ async function reconcile(e, r) {
   // The site shows sent messages but none is new, yet the AI is working or answered: something else started it. Don't guess.
   if (r.userCount >= 0 && (r.busy || isNewReplyFor(e, r))) {
     if (Date.now() - new Date(e.queuedAt).getTime() < 15000) { setPhase(`Checking whether ${label(e.to)} received it…`); return; }
+    // Still writing: wait for the finished reply, whose RESPONDING TO line can show what it answers
+    if (r.busy && Date.now() - new Date(e.queuedAt).getTime() < 20 * 60000) { setPhase(`${label(e.to)} is answering; checking what when it finishes…`); return; }
+    noteSentCheck(e, r, 'blocked');
     block(`${label(e.to)} is answering something, but I can't see ${label(e.from)} RESPONSE ${e.num || '?'} among its sent messages. Look at ${label(e.to)} and tell the moderator "it arrived" or "resend".`);
     return;
   }
@@ -1613,7 +1647,7 @@ async function sendOnly(i, text, files = [], maxWaitMs, dest = '') {
   // Check for Justin's draft BEFORE attaching anything; afterwards the attachments this delivery adds are expected
   const msgSel = [a.reply, a.user].filter(Boolean).join(', ');
   const c00 = (await run(p, pgComposer, a.input, msgSel)) || { chips: 0 };
-  if (norm(await run(p, pgInputText, a.input)) || c00.chips) throw new BoxNotEmpty(i);
+  if (c00.chips) throw new BoxNotEmpty(i); // leftover text is overwritten when we paste; unknown attachments are not
   for (const f of files) {
     sameChat();
     const r = await run(p, pgAttach, f.name, f.content, mimeFor(f.name));
@@ -1909,8 +1943,8 @@ const MOD_TOOLS = [
       use_preapproval: { type: 'integer', description: 'Id of a pre-approval that clearly covers this question. Sends its saved text exactly, with no approval card. Only when the relay says it is waiting on Justin.' }
     }, required: ['answer'] } },
   { name: 'relay_control',
-    description: 'Turn the relay on (replies from either AI get copied to the other) or off.',
-    input_schema: { type: 'object', properties: { action: { type: 'string', enum: ['on', 'off'] } }, required: ['action'] } },
+    description: 'Turn the relay on (replies from either AI get copied to the other) or off, or reset it (clear everything waiting or held and continue from the newest reply).',
+    input_schema: { type: 'object', properties: { action: { type: 'string', enum: ['on', 'off', 'reset'], description: 'reset = clear every waiting and held message and continue from the newest reply on screen. Use when Justin says reset, clear, or the relay is stuck on old messages.' } }, required: ['action'] } },
   { name: 'relay_latest',
     description: "Pick up a conversation: copy the latest reply currently in one pane over to the other AI right now (with the relay rules if that AI hasn't had them). Refuses if that exact message was already delivered, unless allow_repeat is true (only when Justin explicitly asks to resend). Checks first that the source AI has finished working.",
     input_schema: { type: 'object', properties: { confirm: { type: 'boolean', description: 'Set true ONLY if Justin\'s instruction was genuinely unclear, so he sees the text and confirms before it goes. Otherwise leave it out: it is sent straight away.' }, from_pane: { type: 'integer', enum: [1, 2] }, allow_repeat: { type: 'boolean' }, cancel_pending: { type: 'boolean' }, justin_says_done: { type: 'boolean', description: 'Only when Justin has looked and says that AI is finished, but it still reads as working.' } }, required: ['from_pane'] } },
@@ -1947,6 +1981,34 @@ const MOD_TOOLS = [
 function relayStatus() {
   return R.on ? `ON (${R.phase}), turn ${R.turn} of ${maxTurns()}` : 'OFF';
 }
+// Reset: drop every waiting and held message, then continue from the newest reply that hasn't been passed on yet
+async function resetRelay() {
+  if (R.busy) return { error: 'The relay is busy sending. Try again in a moment.' };
+  const fl = inflight(); let cancelled = '';
+  if (fl && ACTIVE.includes(fl.state)) { cancelled = `${label(fl.from)} ${fl.num || '?'} → ${label(fl.to)}`; await setState(fl, 'cancelled', { reset: true }); }
+  R.inflight = null; const dropped = R.held.length; R.held = [];
+  R.blocker = ''; R.waitingOn = null; R.formatStall = null; R.sideChat = [false, false]; stab[0] = stab[1] = null;
+  const sentOn = (i, key) => R.ledger.some((y) => y.from === i && y.hash === key && (y.attempts > 0 || ['awaiting', 'completed'].includes(y.state)));
+  const latest = [];
+  for (const i of [0, 1]) {
+    if (R.private[i]) continue;
+    const st = await paneState(i);
+    const text = await readLatest(i).catch(() => '');
+    if (!text) continue;
+    const key = msgKey(text);
+    knownAdd(i, key); // nothing old gets picked up again by itself
+    if (!st.working && !sentOn(i, key)) latest.push({ i, text, key, pt: parseTurn(text) });
+  }
+  let pick = latest[0] || null;
+  if (latest.length === 2) { // both unsent: the one that answers the other's latest goes next; otherwise ChatGPT's side (pane 1) waits
+    const answers = (a, b) => a.pt && a.pt.respondingTo && b.pt && +a.pt.respondingTo.num === +b.pt.num;
+    pick = answers(latest[1], latest[0]) ? latest[1] : answers(latest[0], latest[1]) ? latest[0] : null;
+  }
+  if (!R.on) setRelay(true, 'Relay reset and on.'); else note('Relay reset.');
+  if (pick) await route(pick.i, pick.text, pick.key, { force: true });
+  refreshDelivery(); autosave();
+  return { reset: true, cancelled: cancelled || 'nothing', dropped_held: dropped, sent_next: pick ? `${label(pick.i)}'s latest → ${label(1 - pick.i)}` : (latest.length === 2 ? 'both AIs have unsent replies; ask Justin which goes next (relay_latest)' : 'nothing new to send; waiting for the next reply'), delivery: deliveryText().text };
+}
 async function paneState(i) {
   const p = panes[i]; const a = adapterFor(p);
   if (!a) return { pane: label(i), ai: aiName(i), setup: false };
@@ -1970,6 +2032,7 @@ Your job: Justin messages you here, usually on the go. Keep replies short and pl
 - When the relay says "Waiting for you" (a blocking question) and Justin answers, call answer_questions with to = the AI that asked, then send the held message with resolve_delivery send_held so his answer goes with it, and turn the relay on. Don't send his answer to both AIs at once.
 - If Justin OKs a step ahead of time ("if it asks to release, go ahead"), save it with preapprove. When the relay pauses because an AI is waiting on him and a pre-approval clearly covers that question, call answer_questions with use_preapproval, to = that AI, deliver_now=true, then relay_control on. If it doesn't clearly cover it, don't stretch it: tell Justin in one line and wait.
 - To pick up a conversation, use relay_latest from the side that spoke last. It refuses messages that were already delivered: never force a repeat unless Justin explicitly asks.
+- If Justin says reset, clear, or start fresh, call relay_control with action reset (one step) and tell him what was cleared and what went next.
 - If the relay is blocked, explain the blocker in one or two plain sentences and ask Justin which single message should go next. Use delivery_status and resolve_delivery. Never replay a pile of held or duplicate messages.
 - Replies to your own messages (send_to_pane) are passed on like any other reply while the relay is on.
 - Justin keeps a Questions card above this chat: it shows open questions, marks the ones the relay is waiting on as NEEDED, and hides answered or dropped ones. Keep it accurate: when he answers, mark the question ids in answer_questions; when he says "later" or "skip", or a question is clearly out of date or repeated, use update_questions.
@@ -2038,6 +2101,7 @@ async function runTool(name, x) {
       return { queued: true, delivers: 'with the next message each target AI receives', resolved: ids, edited_by_justin: ok.edited ? ok.text : undefined };
     }
     case 'relay_control':
+      if (x.action === 'reset') return await resetRelay();
       setRelay(x.action === 'on');
       return { relay: R.on ? 'on' : 'off' };
     case 'check_panes':
@@ -2119,6 +2183,9 @@ async function runTool(name, x) {
       if (!ok.ok) return declined(ok);
       addLog({ who: 'Moderator', to: p.label, text: ok.text, kind: 'moderator' });
       R.sideChat[p.i] = true; // its answer is a side conversation: not forwarded unless asked
+      // A new moderator message to this chat replaces any old wait on it, so its answer isn't held as "a different message"
+      { const f0 = inflight(); if (f0 && f0.to === p.i && f0.state === 'awaiting') { await setState(f0, 'cancelled', { superseded: true }); R.inflight = null; R.blocker = ''; } }
+      R.held = R.held.filter((h) => h.from !== p.i);
       await sendOnly(p.i, ok.text, [], 120000);
       return { sent: true, note: 'If its reply asks something of the other AI, the relay forwards it. Otherwise it stays put; use relay_latest if Justin wants it sent.' };
     }
@@ -2403,7 +2470,7 @@ async function runDoctor(auto = false) {
     if (pendingApproval) add('warn', 'Waiting on you', 'An approval card is open.', pendingApproval.card ? short(pendingApproval.card.text, 160) : '');
     if (!need.length && !pendingApproval) add('ok', 'Waiting on you', 'no questions or cards');
     // 8. Relay state
-    if (R.blocker) add('problem', 'Relay state', 'Relay stopped itself.', R.blocker, [['Clear and turn on', () => setRelay(true)]]);
+    if (R.blocker) add('problem', 'Relay state', 'Relay stopped itself.', R.blocker, [['Reset and continue', () => runTool('relay_control', { action: 'reset' })], ['Clear and turn on', () => setRelay(true)]]);
     else if (!R.on) add('warn', 'Relay state', 'Relay is off.', R.turn >= maxTurns() ? `It reached ${maxTurns()} turns.` : '', [['Turn on', () => setRelay(true)]]);
     else add('ok', 'Relay state', `on · turn ${R.turn} of ${maxTurns()}`);
     if (R.held.length) add('warn', 'Relay state', `${R.held.length} message${R.held.length > 1 ? 's' : ''} held, not sent.`, R.held.map((h) => `${label(h.from)} ${h.num || ''}: ${h.why}`).join('\n'));
@@ -2740,6 +2807,7 @@ Safe for Justin to type in the chats: ${isBusy() ? 'NO (an AI is working or the 
   lines.push('', 'Recent errors:', ...(errors.length ? errors.slice(-20) : ['(none)']));
   lines.push('', 'Chat moves, crashes and freezes:', ...(navLog.length ? navLog.slice(-15) : ['(none)']));
   if (lastBoxMismatch) lines.push('', 'Last input-box mismatch:', '  ' + lastBoxMismatch);
+  if (lastSentCheck) lines.push('', 'Last sent-message check:', '  ' + lastSentCheck);
   lines.push('', 'Conversations: ' + [0, 1].map((i) => `${label(i)} ${chatId(curUrl(panes[i])) || '(no chat id yet)'}`).join(' · '));
   lines.push('', 'Last log entries:', ...logEntries.slice(-8).map((e) => `  ${e.kind} · ${e.who}${e.to ? ' → ' + e.to : ''}: ${short(e.text, 160)}`));
   return lines.join('\n');

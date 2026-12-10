@@ -623,17 +623,16 @@ module.exports = (win, app) => {
       const b47b = await recv(1);
       check('47b. One automatic retry after a lost send: two presses total, delivered once', unc47 && ok47 && pr47b === 2 && b47b === b47 + 1, JSON.stringify({ unc47, ok47, presses: pr47b, received: b47b - b47 }));
 
-      // ---- 48. The moderator messages ALPHA while the relay awaits ALPHA's answer: that reply is held, the wait goes on ----
+      // ---- 48. The moderator messages ALPHA while the relay awaits ALPHA's answer: the old wait is dropped, the reply isn't held ----
       await reset();
-      const b48 = await recv(1);
       await site(1, `post(protocol('481', 'Please review item 481.'))`);
       const aw48 = await waitFor(`!!inflight() && inflight().aiNum === '481' && inflight().state === 'awaiting'`, 40000);
       const m48 = await js(`runTool('send_to_pane', { pane: 1, text: 'Moderator: quick status check, how far along are you?' }).then((r) => !!r.sent)`);
+      const old48 = await js(`(R.ledger.find(e => e.aiNum === '481') || {}).state`);
       await site(0, `post('Status: about halfway through item 481.')`);
-      const held48 = await waitFor(`R.held.some(h => /sent by the moderator/.test(h.why))`, 40000);
-      const still48 = await js(`!!inflight() && inflight().aiNum === '481' && inflight().state === 'awaiting'`);
-      const b48b = await recv(1);
-      check('48. Reply to a moderator message while awaiting: held, delivery stays open', aw48 && m48 && held48 && still48 && b48b === b48, JSON.stringify({ aw48, m48, held48, still48, sent: b48b - b48 }));
+      await sleep(15000);
+      const held48 = await js(`R.held.some(h => /sent by the moderator|different message/.test(h.why))`);
+      check('48. Moderator message while awaiting: old wait dropped, its reply not held', aw48 && m48 && old48 === 'cancelled' && !held48, JSON.stringify({ aw48, m48, old48, held48 }));
 
       // ---- 49. Nothing the app writes goes into a Private chat (nudges, moderator messages) ----
       await reset();
@@ -770,15 +769,15 @@ module.exports = (win, app) => {
       await site(0, `box.value = ''; true`);
       check('60. Indentation or numbering changed in the box: not sent, box left as it was', blk60 && pr60 === 0 && /return a \+ b/.test(box60) && !/    return/.test(box60) && a60b === a60 && st60 === 'captured', JSON.stringify({ blk60, presses: pr60, st60 }));
 
-      // ---- 61. Justin has a draft in the box when a delivery comes: nothing is typed over it ----
+      // ---- 61. Text already in the box when a delivery comes (a draft or a site's suggestion): overwritten, sent, old text kept in the log ----
       await reset();
       const b61 = await recv(1);
       await site(1, `box.value = 'Justin draft in progress'; window.presses = 0; true`);
       await site(0, `post(protocol('611', 'Delivery while Justin has a draft'))`);
-      const blk61 = await waitFor(`/isn't empty/.test(R.blocker)`, 60000);
-      const box61 = await site(1, 'box.value'); const pr61 = await site(1, 'window.presses'); const b61b = await recv(1);
-      await site(1, `box.value = ''; true`);
-      check('61. Draft already in the box: not typed over, not cleared, not sent', blk61 && box61 === 'Justin draft in progress' && pr61 === 0 && b61b === b61, JSON.stringify({ blk61, box61, presses: pr61 }));
+      const ok61 = await waitFor(`(R.ledger.find(e => e.from === 0 && e.aiNum === '611') || {}).state === 'awaiting'`, 60000);
+      const b61b = await recv(1); const blk61 = await js('R.blocker');
+      const kept61 = await js(`logEntries.some((x) => /Justin draft in progress/.test(x.text || ''))`);
+      check('61. Text already in the box: overwritten, message sent once, old text saved in the log', ok61 && b61b === b61 + 1 && !blk61 && kept61, JSON.stringify({ ok61, sent: b61b - b61, blk61, kept61 }));
 
       // ---- 62. A sent attachment with a similar name but different text: not our delivery ----
       await reset();
@@ -799,16 +798,16 @@ module.exports = (win, app) => {
       const chips63 = await site(1, 'window.chipsAtSend'); const b63b = await recv(1);
       check('63. Own upload chip visible before Send: sent once and confirmed', ok63 && chips63 === 1 && b63b === b63 + 1 && !(await js('R.blocker')), JSON.stringify({ ok63, chipsAtSend: chips63, received: b63b - b63 }));
 
-      // ---- 64. Justin starts typing after the empty-box check, just before the paste: nothing typed over, nothing sent ----
+      // ---- 64. Text appears in the box just before the paste: overwritten in the same step, sent once, kept in the log ----
       await reset();
       const b64 = await recv(1);
       await site(1, 'window.presses = 0; true');
       await js(`window.__jpBeforePaste = async (i) => { if (i === 1) { await run(panes[1], () => { box.value = 'Justin just started typing'; return true; }); window.__jpBeforePaste = null; } }; true`);
       await site(0, `post(protocol('641', 'Race with Justin typing before the paste'))`);
-      const blk64 = await waitFor(`/isn't empty/.test(R.blocker)`, 60000);
-      const box64 = await site(1, 'box.value'); const pr64 = await site(1, 'window.presses'); const b64b = await recv(1);
-      await site(1, `box.value = ''; true`);
-      check('64. Justin types between the empty-box check and the paste: his text untouched, nothing sent', blk64 && box64 === 'Justin just started typing' && pr64 === 0 && b64b === b64, JSON.stringify({ blk64, box64, presses: pr64 }));
+      const ok64 = await waitFor(`(R.ledger.find(e => e.from === 0 && e.aiNum === '641') || {}).state === 'awaiting'`, 60000);
+      const b64b = await recv(1); const pr64 = await site(1, 'window.presses');
+      const kept64 = await js(`logEntries.some((x) => /Justin just started typing/.test(x.text || ''))`);
+      check('64. Text typed just before the paste: overwritten, one press, sent once, kept in the log', ok64 && b64b === b64 + 1 && pr64 === 1 && kept64, JSON.stringify({ ok64, sent: b64b - b64, presses: pr64, kept64 }));
 
       // ---- 65. Justin adds to the box between the final check and Send: the press doesn't happen ----
       await reset();
@@ -827,7 +826,7 @@ module.exports = (win, app) => {
       await site(1, 'window.presses = 0; true');
       await js(`window.__jpAfterAttach = async (i) => { if (i === 1) { await run(panes[1], () => { const c = document.createElement('div'); c.setAttribute('data-testid', 'attachment-chip'); c.className = 'justin-file'; c.textContent = 'justin-site-photo.jpg'; box.after(c); return true; }); window.__jpAfterAttach = null; } }; true`);
       await site(0, `post(protocol('661', 'See the attached list.\\nFILE START: list661.txt\\nitems\\nFILE END'))`);
-      const blk66 = await waitFor(`/isn't empty|only took part|changed it/.test(R.blocker)`, 90000);
+      const blk66 = await waitFor(`/isn't empty|attachment I didn't add|only took part|changed it/.test(R.blocker)`, 90000);
       const pr66 = await site(1, 'window.presses'); const j66 = await site(1, `!!document.querySelector('.justin-file')`); const b66b = await recv(1);
       check("66. An extra attachment appears during upload: not sent, Justin's file untouched", blk66 && pr66 === 0 && j66 && b66b === b66, JSON.stringify({ blk66, presses: pr66, justinFile: j66, blocker: (await js('R.blocker')).slice(0, 70) }));
 
@@ -837,7 +836,7 @@ module.exports = (win, app) => {
       await site(1, 'window.presses = 0; true');
       await js(`window.__jpAfterAttach = async (i) => { if (i === 1) { await run(panes[1], () => { document.querySelectorAll('.upload-chip').forEach((c) => { c.textContent = 'other-drawing.pdf'; }); return true; }); window.__jpAfterAttach = null; } }; true`);
       await site(0, `post(protocol('671', 'See the attached list.\\nFILE START: list671.txt\\nitems\\nFILE END'))`);
-      const blk67 = await waitFor(`/isn't empty|only took part|changed it/.test(R.blocker)`, 90000);
+      const blk67 = await waitFor(`/isn't empty|attachment I didn't add|only took part|changed it/.test(R.blocker)`, 90000);
       const pr67 = await site(1, 'window.presses'); const b67b = await recv(1);
       check('67. Attachment swapped for another file: not sent', blk67 && pr67 === 0 && b67b === b67, JSON.stringify({ blk67, presses: pr67 }));
 
@@ -892,11 +891,42 @@ module.exports = (win, app) => {
 
       // ---- 72. A reply whose RESPONDING TO line names the delivery is its answer, even if the sent text can't be matched ----
       const r72 = await js(`(() => {
-        const fl = { from: 1, to: 0, num: '005', out: 'Some delivery text that the page shows differently' };
+        const fl = { from: 1, to: 0, num: '005', out: 'Some delivery text that the page shows differently', base: { userCount: 2, userLast: 'an older sent message' } };
         const mk = (n) => ({ userCount: 3, userLast: 'Text the page shows that does not match at all here', text: aiName(0) + ' RESPONSE 004 START\\nRESPONDING TO ' + aiName(1) + ' ' + n + '\\nHello' });
         return { right: answersDelivery(fl, mk('005')), wrongNum: answersDelivery(fl, mk('004')), none: answersDelivery(fl, { userCount: 3, userLast: 'unrelated text typed by Justin here', text: 'plain reply' }) };
       })()`);
       check('72. RESPONDING TO the delivery pairs the reply; a different number or no line does not', r72.right && !r72.wrongNum && !r72.none, JSON.stringify(r72));
+
+      // ---- 73. Sent message can't be seen, but the reply names the delivery: arrived, no stop; still writing: wait; wrong number: stop ----
+      await reset();
+      await js('setRelay(false); R.blocker = ""; true');
+      const r73 = await js(`(async () => {
+        const mk = (id, num) => ({ id, from: 1, to: 0, fromName: aiName(1), conv: 'c', dest: 'd', destId: destOf(0), hash: 'h' + id, num, state: 'queued', capturedAt: nowIso(), queuedAt: new Date(Date.now() - 60000).toISOString(), attempts: 1, answers: 0, base: { count: 1, id: '', hash: 'oldkey', userCount: 2, userLast: 'earlier message' }, headHash: 'zz', out: 'Body the page shows differently', fileCount: 0, files: [] });
+        const rr = (num, busy) => ({ count: 2, key: 'newkey' + num, text: aiName(0) + ' RESPONSE 009 START\\nRESPONDING TO ' + aiName(1) + ' ' + num + '\\nAnswer', busy, userCount: 2, userLast: 'earlier message' });
+        const out = {};
+        const a = mk('t73a', '073'); R.ledger.push(a); R.inflight = a.id;
+        await reconcile(a, rr('073', false)); out.paired = a.state; out.blockA = R.blocker;
+        await setState(a, 'cancelled'); R.inflight = null; R.blocker = '';
+        const b = mk('t73b', '074'); R.ledger.push(b); R.inflight = b.id;
+        await reconcile(b, { ...rr('', true), text: 'still writ' }); out.busy = b.state; out.blockB = R.blocker;
+        await reconcile(b, { ...rr('070', false), userCount: 3, userLast: 'Justin typed something else here directly' }); out.wrong = !!R.blocker; out.diag = lastSentCheck.slice(0, 60);
+        await setState(b, 'cancelled'); R.inflight = null; R.blocker = '';
+        const c = mk('t73c', '075'); R.ledger.push(c); R.inflight = c.id;
+        await reconcile(c, { ...rr('', false), text: 'Plain reply with no header lines' }); out.plain = c.state; out.blockC = R.blocker;
+        await setState(c, 'cancelled'); R.inflight = null; R.blocker = '';
+        return out;
+      })()`);
+      check('73. Sent message unreadable: a reply (named or plain) confirms it, while writing it waits; a different new sent message still stops', r73.paired === 'awaiting' && !r73.blockA && r73.busy === 'queued' && !r73.blockB && r73.wrong && !!r73.diag && r73.plain === 'awaiting' && !r73.blockC, JSON.stringify(r73));
+
+      // ---- 74. Reset: an old wait and held messages are cleared in one step, the relay is on and unblocked ----
+      await reset();
+      const r74 = await js(`(async () => {
+        const e = { id: 't74', from: 1, to: 0, fromName: aiName(1), conv: 'c', dest: 'd', destId: destOf(0), hash: 'h74', num: '074', state: 'awaiting', capturedAt: nowIso(), queuedAt: nowIso(), awaitingAt: nowIso(), attempts: 1, answers: 0, base: { count: 0, id: '', hash: '', userCount: 0, userLast: '' }, headHash: 'zz', out: 'old', fileCount: 0, files: [] };
+        R.ledger.push(e); R.inflight = e.id; holdMessage(0, 'old held reply', 'k74', '', 'test'); R.blocker = 'stuck on old messages';
+        const res = await resetRelay();
+        return { res, state: e.state, held: R.held.length, blocker: R.blocker, on: R.on };
+      })()`);
+      check('74. Reset clears the old wait and held messages; relay on and unblocked', r74.res.reset && r74.state === 'cancelled' && r74.held === 0 && !r74.blocker && r74.on, JSON.stringify(r74));
 
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);

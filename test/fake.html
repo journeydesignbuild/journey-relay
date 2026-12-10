@@ -46,6 +46,7 @@ function send() {
   if (cfg.chipLinger) { const c = document.createElement('div'); c.setAttribute('data-testid', 'attachment-chip'); c.textContent = 'Pasted text · uploading'; box.after(c); setTimeout(() => c.remove(), cfg.chipLinger); cfg.chipLinger = 0; } // the site keeps showing the chip while it processes
   if (!t.trim()) return;
   window.received.push(t);
+  if (cfg.ghost) setTimeout(() => window.showGhost(cfg.ghost), 300); // the site suggests a next prompt right after Send
   const names = cfg.dropFiles ? [] : pendingFiles; pendingFiles = []; // dropFiles: the text goes, the attachment doesn't
   if (cfg.lag) setTimeout(() => { box.value = ''; addUser(t, names); }, cfg.lag);
   else { box.value = ''; addUser(t, names); }
@@ -86,7 +87,9 @@ window.reviseLast = (text) => { const bs = document.querySelectorAll('.bot'); bs
 // Claude-style relative timestamp + icon glyph, ticking fast (1 "minute" per second)
 setInterval(() => document.querySelectorAll('.bot .foot').forEach((f) => { f.textContent = '\n' + (27 + Math.floor((Date.now() - f.parentElement._born) / 1000)) + ' minutes ago'; }), 1000);
 document.getElementById('send').onclick = send;
+window.showGhost = (t) => { document.querySelectorAll('.ghost').forEach((g) => g.remove()); const g = document.createElement('div'); g.className = 'ghost'; g.setAttribute('data-testid', 'pasted-suggestion'); g.textContent = t + ' · Press Tab to accept'; box.after(g); }; // a site's grey suggestion: not deletable, gone on input
 box.addEventListener('input', () => {
+  document.querySelectorAll('.ghost').forEach((g) => g.remove());
   if (cfg.truncate && box.value.length > cfg.truncate) box.value = box.value.slice(0, cfg.truncate); // the box only takes part of a long message
   if (cfg.mangle) { box.value = box.value.replace(/^    /gm, '').replace(/^2\. /m, '1. '); cfg.mangle = false; } // the box loses indentation / renumbers a list
   if (cfg.dropMiddle && box.value.length > 300) { box.value = box.value.slice(0, 100) + box.value.slice(160); cfg.dropMiddle = false; } // a clause goes missing in the middle

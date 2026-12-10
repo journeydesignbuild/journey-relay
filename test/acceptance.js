@@ -894,6 +894,19 @@ module.exports = (win, app) => {
       const blk89 = await js('R.blocker');
       check(`89. Stress: ${target}+ handoffs both ways with random delays and dead clicks, no duplicates, no stops`, got89 >= target && dups === 0 && !blk89, JSON.stringify({ got89, dups, blk89, mins: Math.round((Date.now() - t89) / 6000) / 10 }));
 
+      console.log('>> test 90 ' + new Date().toISOString().slice(11,19));
+      // ---- 90. ChatGPT-style grey suggestion in the box (can't be deleted, gone on input, back after Send): typed over, delivered once ----
+      await reset();
+      await js('R.ledger.forEach((e) => { if (!["completed", "cancelled", "awaiting"].includes(e.state)) e.state = "cancelled"; }); { const f = inflight(); if (f) setState(f, "completed"); } R.inflight = null; R.held = []; R.blocker = ""; R.waitingOn = null; R.carry = null; if (!R.on) setRelay(true); true'); await sleep(2500);
+      await site(0, `cfg.ghost = 'Ok put the revised schedule in a Google Doc'; window.showGhost(cfg.ghost); window.presses = 0; true`);
+      const a90 = await recv(0);
+      await site(1, `post(v3('${await js('pad3(R.nums[1] + 1)')}', 'Ghost suggestion test 90.', { to: '000' }))`);
+      const ok90 = await waitFor(`R.ledger.some(e => e.from === 1 && e.state === 'awaiting' && /Ghost suggestion test 90/.test(e.out || ''))`, 60000);
+      await sleep(3000);
+      const pr90 = await site(0, 'window.presses'); const blk90 = await js('R.blocker'); const ghostBack = await site(0, '!!document.querySelector(".ghost")');
+      await site(0, `cfg.ghost = ''; document.querySelectorAll('.ghost').forEach((g) => g.remove()); true`);
+      check('90. Grey suggestion in the box: typed over, one press, delivered once, no stop', ok90 && pr90 === 1 && !blk90 && ghostBack && (await recv(0)) === a90 + 1, JSON.stringify({ ok90, presses: pr90, blk90, ghostBack }));
+
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);
       console.log('Ledger states: ' + states);

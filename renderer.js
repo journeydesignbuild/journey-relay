@@ -288,7 +288,7 @@ function pgPaste(sel, text, requireEmpty) {
     cleared = had;
     if (/^(TEXTAREA|INPUT)$/.test(el.tagName)) { const d0 = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value'); d0.set.call(el, ''); el.dispatchEvent(new Event('input', { bubbles: true })); }
     else { try { document.execCommand('selectAll', false, null); document.execCommand('delete', false, null); } catch (e) {} }
-    if (((/^(TEXTAREA|INPUT)$/.test(el.tagName) ? el.value : el.innerText) || '').trim()) return { ok: false, notEmpty: true };
+    // anything left (a site's grey suggestion that can't be deleted) disappears as soon as we type
   }
   if (/^(TEXTAREA|INPUT)$/.test(el.tagName)) {
     const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
@@ -410,7 +410,7 @@ function pgSendIfExact(inSel, sendSel, want, wantNames, msgSel, noClick) {
   const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const names = (wantNames || []).map((n) => String(n).toLowerCase());
   const left = names.slice();
-  for (const t of texts) {
+  for (const t of (names.length ? texts : [])) { // no files in this delivery: ignore attachment-looking things (Justin's rule: overwrite the box)
     const k = left.findIndex((n) => new RegExp(`(^|[\\s·|,])${esc(n)}($|[\\s·|,])`).test(t));
     if (k < 0) return 'mismatch'; // a chip that isn't ours (Justin's file, or text turned into an attachment)
     left.splice(k, 1);
@@ -779,6 +779,12 @@ function noteBoxMismatch(i, box, text) {
 class BoxNotEmpty extends Error { constructor(i) { super(`${label(i)}'s input box has an attachment I didn't add (or couldn't be cleared), so nothing was typed into it.`); } }
 // Text as the input box shows it, allowing only known editor changes: line endings and blank lines, non-breaking
 // spaces, runs of spaces, and list markers an editor may turn into bullets. Every other character must match.
+// Our message (or most of it) is still in the box. Anything else there, such as a site's grey suggestion, doesn't count.
+function stillOurs(box, out) {
+  const b = boxCanon(box), o = boxCanon(out);
+  if (!b || !o) return false;
+  return b.includes(o.slice(0, 80)) || b.includes(o.slice(-80));
+}
 function boxCanon(t) {
   // Letters and numbers only, in order: editors may re-wrap lines, change spacing, bullets, dashes, quotes and markdown
   // marks, but every word and number must be there. A missing or changed word is still a mismatch.
@@ -797,7 +803,7 @@ async function typeAndSend(p, text, sendTries = 5, dest = '', single = false, fi
   // Justin's, so it is never cleared or typed over
   let before = (await composer()) || { chips: 0 };
   if (!fileNames.length && before.chips) { await run(p, pgClearChips, a.input, [a.reply, a.user].filter(Boolean).join(', ')); await sleep(500); before = (await composer()) || { chips: 0 }; }
-  if (!chipsAreOurs(before.chipTexts || [], fileNames, before.chips)) throw new BoxNotEmpty(p.i); // an attachment that wouldn't clear
+  if (fileNames.length && !chipsAreOurs(before.chipTexts || [], fileNames, before.chips)) throw new BoxNotEmpty(p.i); // only matters when we're attaching files
   const f = await run(p, pgFocusInput, a.input, false);
   if (!f.ok) throw new Error(`${p.label}: ${f.error}`);
   await sleep(150);
@@ -820,7 +826,7 @@ async function typeAndSend(p, text, sendTries = 5, dest = '', single = false, fi
       const txt = await run(p, pgInputText, a.input);
       // Our whole text, and exactly our own files as attachments. Text the site turned into an attachment can't be
       // identified as ours, so that's a mismatch too (long text is typed in to avoid it).
-      ok = chipsAreOurs(c0.chipTexts || [], fileNames, c0.chips) && boxHasAll(txt, text);
+      ok = (fileNames.length ? chipsAreOurs(c0.chipTexts || [], fileNames, c0.chips) : true) && boxHasAll(txt, text); // no files: attachment-looking things are ignored
     }
     if (!ok) { try { noteBoxMismatch(p.i, await run(p, pgInputText, a.input), text); } catch {} sameChat(true); throw new PartialPaste(p.i); }
   }
@@ -887,7 +893,7 @@ async function sendAndWait(i, text, abortable = true, files = []) {
   // Check for Justin's draft BEFORE attaching anything; afterwards the attachments this delivery adds are expected
   const msgSel = [a.reply, a.user].filter(Boolean).join(', ');
   const c00 = (await run(p, pgComposer, a.input, msgSel)) || { chips: 0 };
-  if (c00.chips) { await run(p, pgClearChips, a.input, msgSel); await sleep(500); if (((await run(p, pgComposer, a.input, msgSel)) || {}).chips) throw new BoxNotEmpty(i); } // the box is cleared before we attach or paste
+  if (c00.chips) { await run(p, pgClearChips, a.input, msgSel); await sleep(500); if (files.length && ((await run(p, pgComposer, a.input, msgSel)) || {}).chips) throw new BoxNotEmpty(i); } // cleared before we attach; what won't clear only matters when we attach files
   for (const f of files) {
     const r = await run(p, pgAttach, f.name, f.content, mimeFor(f.name));
     if (!r.ok) throw new Error(`${p.label}: couldn't attach ${f.name} (${r.error})`);
@@ -1590,11 +1596,11 @@ async function verifySubmitted(e) {
     await sleep(Math.max(0, at - (Date.now() - t0)));
     if (destState(e.to, e.destId) === 'moved') return 'yes'; // pressed in its chat, then Justin moved on: that chat has it
     c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', ')).catch(() => null);
-    if (c && c.found && !norm(c.text) && !c.chips) return 'yes'; // the box cleared after our Send: delivered
+    if (c && c.found && !stillOurs(c.text, e.out) && !(e.fileCount && c.chips)) return 'yes'; // our message left the box: delivered
   }
   if (!c || !c.found) return 'unknown';
-  if (!norm(c.text) && c.chips) return 'stuck';
-  if (!c.chips && boxHasAll(c.text, e.out)) return 'text';
+  if (!stillOurs(c.text, e.out) && c.chips) return 'stuck';
+  if (boxHasAll(c.text, e.out)) return 'text';
   return 'other';
 }
 // A delivery aimed at a chat with no id yet binds to the id the chat gets once our message is confirmed in it
@@ -1619,9 +1625,9 @@ async function retryOnce(e, kind) {
   if (kind === 'chip') { block(retryBlock(e, 'chip', what)); return; }
   const c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', ')).catch(() => null);
   try {
-    if (kind === 'resend' && c && c.found && !norm(c.text) && !c.chips) { note(`Sending ${label(e.from)} RESPONSE ${e.num || '?'} to ${label(e.to)} again.`); await typeAndSend(p, e.out, 1, e.destId, true); }
+    if (kind === 'resend' && c && c.found && !stillOurs(c.text, e.out)) { note(`Sending ${label(e.from)} RESPONSE ${e.num || '?'} to ${label(e.to)} again.`); await typeAndSend(p, e.out, 1, e.destId, true); }
     else {
-      if (!(c && !c.chips && boxHasAll(c.text, e.out))) { block(retryBlock(e, 'box', what)); return; }
+      if (!(c && (!e.fileCount || !c.chips) && boxHasAll(c.text, e.out))) { block(retryBlock(e, 'box', what)); return; }
       note(`${label(e.from)} RESPONSE ${e.num || '?'} was still in ${label(e.to)}'s box after Send. Pressing Send once more.`);
       await pressOnce(p, e.destId, boxCanon(e.out));
     }
@@ -1677,12 +1683,12 @@ async function reconcile(e, r) {
   const c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', ')).catch(() => null);
   if (!c || !c.found) return; // the box isn't on screen yet: look again next tick
   const age = Date.now() - new Date(e.pressedAt || e.queuedAt).getTime();
-  if (!norm(c.text) && !c.chips) {
-    if (e.pressedAt) { await markSubmitted(e); return; } // the box cleared after our Send: delivered
+  if (!stillOurs(c.text, e.out) && !(e.fileCount && c.chips)) {
+    if (e.pressedAt) { await markSubmitted(e); return; } // our message left the box after Send: delivered
     if (e.out && e.attempts < 2) { note(`${label(e.from)} RESPONSE ${e.num || '?'} was never typed into ${label(e.to)}. Sending it now.`); await submit(e); return; }
     block(`${label(e.from)} RESPONSE ${e.num || '?'} couldn't be sent to ${label(e.to)}. Tell the moderator "resend" or "reset".`); return;
   }
-  if (!c.chips && e.out && boxHasAll(c.text, e.out)) { // our message is still in the box
+  if (e.out && boxHasAll(c.text, e.out)) { // our message is still in the box
     if (age < 15000) { setPhase(`Checking whether ${label(e.to)} received it…`); return; }
     await retryOnce(e, 'text'); return;
   }
@@ -1714,7 +1720,7 @@ async function sendOnly(i, text, files = [], maxWaitMs, dest = '') {
   // Check for Justin's draft BEFORE attaching anything; afterwards the attachments this delivery adds are expected
   const msgSel = [a.reply, a.user].filter(Boolean).join(', ');
   const c00 = (await run(p, pgComposer, a.input, msgSel)) || { chips: 0 };
-  if (c00.chips) { await run(p, pgClearChips, a.input, msgSel); await sleep(500); if (((await run(p, pgComposer, a.input, msgSel)) || {}).chips) throw new BoxNotEmpty(i); } // the box is cleared before we attach or paste
+  if (c00.chips) { await run(p, pgClearChips, a.input, msgSel); await sleep(500); if (files.length && ((await run(p, pgComposer, a.input, msgSel)) || {}).chips) throw new BoxNotEmpty(i); } // cleared before we attach; what won't clear only matters when we attach files
   for (const f of files) {
     sameChat();
     const r = await run(p, pgAttach, f.name, f.content, mimeFor(f.name));

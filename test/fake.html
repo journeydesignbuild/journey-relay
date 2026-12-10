@@ -51,11 +51,14 @@ function send() {
   else { box.value = ''; addUser(t, names); }
   if (cfg.auto) setTimeout(() => reply(t), 600 + cfg.lag);
 }
+window.v3 = (num, body, opts = {}) =>
+  `---${NAME} START~ RESPONSE ${num}---\n\n${NAME} response to ${OTHER} RESPONSE ${opts.to || '000'}\n\n${body}\n\n${NAME} REQUESTS FOR ${OTHER}\n${opts.request || 'NONE'}\n\n${NAME} REQUESTS THE USER\n${opts.question || 'NONE'}\n\n${NAME} REQUESTS THE USER — PAUSE RELAY\n${opts.pause || 'NONE'}` + (opts.noEnd ? '' : `\n\n---${NAME} END~ RESPONSE ${num}---`);
 window.protocol = (num, body, opts = {}) =>
   `${NAME} RESPONSE ${num} START\n${body}\n${NAME} RESPONSE ${num} END\n\n${NAME} REQUESTS ${OTHER}\n${opts.request || 'Please review.'}\n\nUSER REQUEST\n${opts.question || 'NONE'}\n\n${opts.complete ? 'SESSION COMPLETE\n' : ''}END OF TURN`;
 function reply(t) {
   if (t.startsWith('SIDE:')) return post('Side answer: 4. (no relay markers here)');
   n++;
+  if (cfg.v3) { if (cfg.jitter) { cfg.lag = Math.floor(Math.random() * 7000); if (Math.random() < 0.2) cfg.deadClicks = 1; } return post(v3(String(n).padStart(3, '0'), `Stress item ${n} from ${NAME}\n| a | b |\n|---|---|\n| ${n} | ${n * 2} |`, { to: '000' })); }
   post(protocol(String(n).padStart(3, '0'), `Work item ${n} from ${NAME}`, { complete: n >= cfg.completeAt }));
 }
 // Post a bot message, streaming it in. slow = small chunks with a long pause in the middle (Stop button stays visible).

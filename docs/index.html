@@ -68,6 +68,9 @@ header.top h1 { margin: 0; font-size: 24px; flex: 1; }
 .pulse { animation: pulse 1.6s infinite; }
 .qcard { margin: 10px 10px 0; border-radius: 12px; border: 1px solid var(--line2); background: var(--panel); overflow: hidden; flex-shrink: 0; }
 .qcard.need { border-color: #7A3B1C; background: #1A1411; }
+.slist { margin: 0; padding: 4px 14px 12px 30px; font-size: 14px; line-height: 1.45; color: #E6E8EB; }
+.slist li { margin: 4px 0; }
+.scard.closed .slist { display: none; }
 .qbar { width: 100%; display: flex; align-items: center; gap: 10px; padding: 11px 12px; border: none; background: none; text-align: left; }
 .qcard.need .qbar { background: #2A1810; color: #FFE2CC; }
 .qbar .tt { flex: 1; } .qbar .tt b { display: block; } .qbar .tt span { display: block; font-size: 12.5px; color: var(--muted); }
@@ -133,6 +136,10 @@ form.say button { height: 44px; padding: 0 16px; border-radius: 12px; border: no
         <button class="go" id="goBtn">Start</button>
       </header>
       <div id="status" class="status" role="status"><span class="dot" id="sDot"></span><div style="flex:1;min-width:0"><div class="t" id="sTitle"></div><div class="d" id="sDetail"></div></div><span id="sTime" style="color:#8E949E;font-size:12px"></span><button id="docBtn" style="height:32px;padding:0 10px;border-radius:8px;border:1px solid #2E333B;background:#1C2026;color:#E6E8EB;font-size:13px">Doctor</button></div>
+      <section id="scard" class="qcard scard hidden" aria-label="Current status">
+        <button class="qbar" id="sbar" aria-expanded="true"><span class="tt"><b>Current Status</b><span id="sAt"></span></span><svg id="sChev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8E949E" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
+        <ul id="slist" class="slist"></ul>
+      </section>
       <section id="qcard" class="qcard hidden" aria-label="Questions">
         <button class="qbar" id="qbar" aria-expanded="false"><span class="tt"><b id="qTitle"></b><span id="qSub"></span></span><span id="qBadge" class="pill need hidden"></span><svg id="qChev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8E949E" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg></button>
         <div id="qlist" class="qlist hidden"></div>
@@ -252,7 +259,7 @@ function mockInit() {
   store.pc = { host: 'MSI', at: iso(0), windows: 3 };
   store.wins = {
     posey: { id: 'posey', name: 'Posey Estimate Audit', updated: iso(0), relay: false, turn: '', ai: ['CHATGPT', 'CLAUDE'], state: { kind: 'waiting', title: 'Waiting for your answers', detail: '2 needed to continue' }, delivery: 'Last: AI 1 R003 → AI 2 · delivered 5:37 PM',
-      questions: [{ id: 24, from: 1, ai: 'CLAUDE', text: 'Justin: millwork, does Journey build it or Maruta Makes?', at: iso(30), needed: true }, { id: 25, from: 1, ai: 'CLAUDE', text: 'Justin: do the fence, bench and water feature ($76,621) count inside the $180k landscape allowance?', at: iso(30), needed: true }, { id: 7, from: 1, ai: 'CLAUDE', text: 'Which of the six email drafts are approved?', at: iso(900) }],
+      summary: '- Goal: set a 9-month escalation allowance for estimates\n- Decided: +4% base case, range +3% to +5.5%\n- Steel +8%, LA labor +4% (Claude); ChatGPT reviewing\n- Next: final table with sources, then close', summaryAt: iso(5), questions: [{ id: 24, from: 1, ai: 'CLAUDE', text: 'Justin: millwork, does Journey build it or Maruta Makes?', at: iso(30), needed: true }, { id: 25, from: 1, ai: 'CLAUDE', text: 'Justin: do the fence, bench and water feature ($76,621) count inside the $180k landscape allowance?', at: iso(30), needed: true }, { id: 7, from: 1, ai: 'CLAUDE', text: 'Which of the six email drafts are approved?', at: iso(900) }],
       chat: [{ kind: 'sys', text: 'Passed AI 1 → AI 2.', t: iso(40) }, { kind: 'q', text: 'Q24 · CLAUDE asks:\nMillwork: does Journey build it, or Maruta Makes?', t: iso(30) }, { kind: 'ai', text: 'Claude finished the audit review. The relay is paused until you answer Q-24 and Q-25.', t: iso(29) }],
       approval: { id: 'apx', title: 'Your answer → AI 2 (Claude)', text: 'Q-24: Maruta Makes builds the millwork.' }, acks: [],
       doctor: { at: iso(1), auto: true, findings: [{ level: 'problem', area: 'Reply format', text: "Claude looks finished, but its answer isn't in relay format.", detail: 'It may have gone into a document.', fixes: [{ id: 'fx1', label: 'Ask Claude to repost in chat' }, { id: 'fx2', label: 'Send it anyway' }] }, { level: 'warn', area: 'Version', text: 'Update ready: v1.17.0.', detail: '', fixes: [] }, { level: 'ok', area: 'Reading ChatGPT pane', text: 'OK', detail: '', fixes: [] }] } },
@@ -335,8 +342,17 @@ function renderWin(scroll) {
   $('#sTitle').textContent = st.title || '';
   $('#sDetail').textContent = (st.detail || '') + (st.kind === 'busy' && st.since ? ` · ${ago(st.since)}` : '');
   $('#sTime').textContent = hm(w.updated);
+  renderStatus(w);
   renderQuestions(w);
   renderChat(w, scroll);
+}
+let sOpen = true;
+function renderStatus(w) {
+  const card = $('#scard'), lines = String(w.summary || '').split('\n').map((l) => l.replace(/^\s*[-*•]\s*/, '').trim()).filter(Boolean);
+  card.classList.toggle('hidden', !lines.length); if (!lines.length) return;
+  card.classList.toggle('closed', !sOpen); $('#sbar').setAttribute('aria-expanded', String(sOpen));
+  $('#sAt').textContent = w.summaryAt ? ' · ' + hm(w.summaryAt) : '';
+  $('#slist').innerHTML = lines.map((l) => `<li>${esc(l)}</li>`).join('');
 }
 function renderQuestions(w) {
   const qs = w.questions || [];
@@ -354,6 +370,7 @@ function renderQuestions(w) {
   [...need.map((q) => item(q, 'need')), ...open.slice().reverse().map((q) => item(q, 'open')), ...later.map((q) => item(q, 'later'))].forEach((d) => list.appendChild(d));
 }
 $('#qbar').onclick = () => { qOpen = !qOpen; renderWin(); };
+$('#sbar').onclick = () => { sOpen = !sOpen; renderWin(); };
 let lastChatKey = '';
 function renderChat(w, scroll) {
   const box = $('#chat');

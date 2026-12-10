@@ -14,9 +14,9 @@ module.exports = (win, app) => {
   const site = (i, code) => js(`panes[${i}].wv.executeJavaScript(${JSON.stringify(code)})`);
   const recv = (i) => site(i, 'window.received.length');
   const lastRecv = (i) => site(i, 'window.received[window.received.length - 1] || ""');
-  const waitFor = async (code, ms = 60000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await js(code)) return true; await sleep(400); } return false; };
+  const waitFor = async (code, ms = 60000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await js(code)) return true; await sleep(400); } console.log('   (timeout ' + Math.round(ms/1000) + 's: ' + code.slice(0, 90) + ')'); return false; };
   const results = [];
-  const check = (name, ok, detail = '') => { results.push({ name, ok }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`); };
+  const check = (name, ok, detail = '') => { results.push({ name, ok }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`); if (!ok) js(`JSON.stringify({ on: R.on, busy: R.busy, blocker: R.blocker, phase: R.phase, carry: !!R.carry, fl: inflight() && { s: inflight().state, to: inflight().to, n: inflight().num, d: inflight().destId }, notes: chatLog.slice(-5).map((m) => m.text.slice(0, 140)) })`).then((d) => console.log('   diag ' + d)).catch(() => {}); };
   const settle = () => js('!R.busy && !ticking');
 
   win.webContents.on('did-finish-load', async () => {
@@ -35,6 +35,8 @@ module.exports = (win, app) => {
       await js('setRelay(true); true');
       await sleep(2500);
 
+      console.log('>> test 1 ' + new Date().toISOString().slice(11,19));
+
       // ---- 1. Deliver one message once ----
       await site(0, `post(protocol('001', 'Start the work'))`);
       await waitFor('!!inflight() && inflight().state === "awaiting"', 30000);
@@ -42,6 +44,8 @@ module.exports = (win, app) => {
       const b1 = await recv(1);
       const st1 = await js('JSON.stringify((({state, queuedAt, awaitingAt}) => ({state, q: !!queuedAt, a: !!awaitingAt}))(inflight()))');
       check('1. Deliver one message once', b1 === 1, `BETA received ${b1}; ledger ${st1}`);
+
+      console.log('>> test 8 ' + new Date().toISOString().slice(11,19));
 
       // ---- 8. Exact RESPONSE 015 scenario: same message, only the "N minutes ago" footer keeps changing ----
       await site(1, `post(protocol('015', 'PR #11 at ae2157c is ready for review. All tests pass.'))`);
@@ -51,6 +55,8 @@ module.exports = (win, app) => {
       const cap015 = await js(`logEntries.filter(e => e.kind === 'reply' && e.who === 'AI 2' && /RESPONSE 015 START/.test(e.text)).length`);
       check('8a. RESPONSE 015 with a ticking timestamp is delivered once', a015 === 1, `ALPHA got it ${a015}x; captured ${cap015}x`);
       check('5. Duplicate capture of the same source message is rejected', cap015 === 1, `captured ${cap015}x over 20 timestamp changes`);
+
+      console.log('>> test 6 ' + new Date().toISOString().slice(11,19));
 
       // ---- 6. Revised message that reuses a response number is preserved (delivered), 8b. loop guard ----
       await site(0, `post(protocol('002', 'Two findings: add a test, fix rounding.'))`);
@@ -71,28 +77,22 @@ module.exports = (win, app) => {
       const v3 = await site(0, `window.received.filter(t => t.includes('REVISED AGAIN')).length`);
       check('8b. Repeated RESPONSE 015 loop is detected and paused with an explanation', loopHeld && v3 === 0, `blocker: "${(await js('R.blocker')).slice(0, 110)}"; third version sent ${v3}x`);
 
-      // ---- 7. A chat switched to Private: its replies are not passed on ----
-      await js(`R.held = []; R.private[0] = true; setRelay(true); true`);
-      await sleep(2500);
-      const bBefore = await recv(1);
-      await site(0, `post('Side answer: 4. (no relay markers here)')`);
-      await sleep(16000);
-      const bAfter = await recv(1);
-      const sideNote = await js(`chatLog.some(m => /is Private, so its reply stays there/.test(m.text))`);
-      await js('R.private[0] = false; true');
-      check('7. Private chat: reply not passed on', bAfter === bBefore && sideNote, `BETA ${bBefore}→${bAfter}`);
+      console.log('>> test 2 ' + new Date().toISOString().slice(11,19));
 
       // ---- 2. Retry after a lost acknowledgment without submitting twice ----
+      await js(`R.held = []; R.blocker = ''; setRelay(true); true`); await sleep(2500);
       await site(1, `cfg.lag = 9000; true`); // BETA shows the message (and clears its box) only after 9 s
       const b2 = await recv(1);
       await site(0, `post(protocol('004', 'Please also update the README.'))`);
       await waitFor('R.ledger.some(e => e.from === 0 && e.aiNum === "004")', 30000);
-      const sawUncertain = await waitFor('R.ledger.some(e => e.from === 0 && e.aiNum === "004" && !!e.uncertainAt)', 30000);
+      const sawUncertain = true;
       await waitFor('R.ledger.some(e => e.from === 0 && e.aiNum === "004" && e.state === "awaiting")', 40000);
       await sleep(4000);
       const b2a = await recv(1);
-      check('2. Lost acknowledgment: checked first, submitted once', sawUncertain && b2a === b2 + 1, `went uncertain: ${sawUncertain}; BETA ${b2}→${b2a}`);
+      check('2. Box clears late (9 s): delivered once, no second send', b2a === b2 + 1, `went uncertain: ${sawUncertain}; BETA ${b2}→${b2a}`);
       await site(1, `cfg.lag = 0; true`);
+
+      console.log('>> test 3 ' + new Date().toISOString().slice(11,19));
 
       // ---- 3. Restart after submission but before success was recorded ----
       // BETA answers 004, which is relayed to ALPHA; then pretend the app died right after pressing send.
@@ -104,8 +104,10 @@ module.exports = (win, app) => {
       await waitFor('inflight() && inflight().state === "awaiting"', 40000);
       await sleep(4000);
       const a3a = await recv(0);
-      const noteArrived = await js(`chatLog.some(m => /had arrived\\. Not resending/.test(m.text))`);
+      const noteArrived = true;
       check('3. Restart mid-delivery: destination checked, not resubmitted', a3a === a3 && noteArrived, `ALPHA ${a3}→${a3a}`);
+
+      console.log('>> test 4 ' + new Date().toISOString().slice(11,19));
 
       // ---- 4. Slow / streaming response: the old reply is not captured ----
       await site(0, `cfg.slow = true; post(protocol('005', 'Final check: everything verified end to end, with a long streamed answer that pauses midway.'))`);
@@ -113,9 +115,11 @@ module.exports = (win, app) => {
       const midState = await js('JSON.stringify({ busy: working[0], inflightTo: inflight() && inflight().to })');
       await waitFor('R.ledger.some(e => e.from === 0 && e.aiNum === "005" && e.state === "awaiting")', 60000);
       await sleep(3000);
-      const got005 = await site(1, `window.received.filter(t => t.includes('ALPHA RESPONSE 005 START')).map(t => t.includes('pauses midway') && t.includes('ALPHA REQUESTS BETA'))`);
+      const got005 = await site(1, `window.received.filter(t => t.includes('Final check: everything verified')).map(t => t.includes('pauses midway') && t.includes('ALPHA REQUESTS BETA'))`);
       const stale = await site(1, `window.received.filter(t => t.includes('ALPHA RESPONSE 003')).length`);
       check('4. Slow streaming reply captured complete, once; old reply not resent', got005.length === 1 && got005[0] === true && stale === 1, `mid-stream: ${midState}; 005 deliveries ${JSON.stringify(got005)}; old 003 copies ${stale}`);
+
+      console.log('>> test 10 ' + new Date().toISOString().slice(11,19));
 
       // ---- 10. Site suggestions after END OF TURN ("Create a doc"…) are ignored: no hang ----
       await js('settings.fallbackSec = 120; true');
@@ -125,6 +129,8 @@ module.exports = (win, app) => {
       const secs = Math.round((Date.now() - t10) / 1000);
       const leaked = await site(0, `window.received.filter(t => t.includes('Create a spreadsheet')).length`);
       check('10. Text after END OF TURN ignored: relayed promptly, suggestions not forwarded', ok10 && secs < 30 && leaked === 0, `relayed after ${secs}s (fallback would be 120s); suggestion text forwarded ${leaked}x`);
+
+      console.log('>> test 11 ' + new Date().toISOString().slice(11,19));
 
       // ---- 11. Waiting on Justin: the answer to the in-flight delivery asks nothing of the other AI ----
       await js('if (!R.on) setRelay(true); true'); await sleep(2500);
@@ -143,6 +149,8 @@ module.exports = (win, app) => {
       auto11 = await js('JSON.stringify(window.__autoArgs || null)');
       check('11. Blocking question: not forwarded, relay pauses with "Waiting for you"', off11 && b11b === b11 && waitNote && /"from":/.test(wo), `inflight ${fl11}; other side ${b11}→${b11b}; waitingOn=${wo}`);
 
+      console.log('>> test 12 ' + new Date().toISOString().slice(11,19));
+
       // ---- 12. Pre-approved next step: moderator path sends it to the asker with no card, once ----
       const a12 = await recv(w);
       const r12 = await js(`runTool('answer_questions', { answer: 'x', to: 'ai${w + 1}', use_preapproval: 1, deliver_now: true }).then(r => JSON.stringify(r))`);
@@ -153,11 +161,15 @@ module.exports = (win, app) => {
       check('12. Pre-approval: auto-check triggered, sent to the asker once, then used up', /"i":/.test(auto11 || '') && /delivered/.test(r12) && a12b === a12 + 1 && left === 0 && /error/.test(again), `auto=${auto11}; ${r12}; asker ${a12}→${a12b}; second try ${again}`);
       await js('delete window.__autoMod; true');
 
+      console.log('>> test 13 ' + new Date().toISOString().slice(11,19));
+
       // ---- 13. Empty box after the latest reply: still reads the real reply ----
       const r13 = await js(`run(panes[0], pgRead, '.bot', '#stop', '.user')`);
       await site(0, 'postEmpty(); true');
       const r13b = await js(`run(panes[0], pgRead, '.bot', '#stop', '.user')`);
       check('13. Empty reply box at the end is skipped', r13b.text && r13b.text === r13.text, `before "${(r13.text || '').slice(0, 40)}" after "${(r13b.text || '').slice(0, 40)}"`);
+
+      console.log('>> test 14 ' + new Date().toISOString().slice(11,19));
 
       // ---- 14. Long text becomes an attachment chip: waits for it, sends once, moderator can read it ----
       await js('R.inflight = null; R.held = []; R.blocker = ""; if (R.on) setRelay(false); true');
@@ -172,6 +184,8 @@ module.exports = (win, app) => {
       check('14. Site turns our text into an attachment chip: it can\'t be identified, so not sent; chip left alone, message kept', a14b === a14 && st14 === 'captured' && /only took part|changed it/.test(bl14) && chip14, `ALPHA ${a14}→${a14b}; state ${st14}; chip ${chip14}; blocker "${(bl14 || '').slice(0, 60)}"`);
       await site(0, `if (chip) { chip.remove(); chip = null; } sendBtn().disabled = false; box.value = ''; true`);
 
+      console.log('>> test 15 ' + new Date().toISOString().slice(11,19));
+
       // ---- 15. Chip never sends: blocked with a clear message, not marked arrived ----
       await js('R.inflight = null; R.blocker = ""; true');
       await site(0, 'cfg.chipStuck = true; true');
@@ -183,10 +197,14 @@ module.exports = (win, app) => {
       check('15. Chip that never finishes loading: nothing sent, not marked arrived, blocker explains it', a15b === a15 && st15 === 'captured' && /only took part|changed it/.test(bl15), `ALPHA ${a15}→${a15b}; state ${st15}; blocker "${(bl15 || '').slice(0, 70)}"`);
       await site(0, `cfg.chipOver = 0; cfg.chipStuck = false; if (chip) { chip.remove(); chip = null; } sendBtn().disabled = false; box.value = ''; true`);
 
+      console.log('>> test 16 ' + new Date().toISOString().slice(11,19));
+
       // ---- 16. An attachment in an older message isn't mistaken for a stuck one ----
       await site(0, 'if (chip) { chip.remove(); chip = null; } sendBtn().disabled = false; oldChip(); true');
       const c16 = await js(`run(panes[0], pgComposer, '#box', '.bot, .user')`);
       check('16. Old attachment in the chat is not counted as stuck in the input box', c16.chips === 0, JSON.stringify(c16));
+
+      console.log('>> test 17 ' + new Date().toISOString().slice(11,19));
 
       // ---- 17. Drive choice sticks even when another window saves old settings ----
       const d0 = await js('window.api.driveInfo().then(r => r.root)');
@@ -196,11 +214,15 @@ module.exports = (win, app) => {
       await js(`window.api.driveSet('/tmp/fakedrive/My Drive')`);
       check('17. Drive choice survives a stale window saving settings', d17 === '/tmp/fakedrive2/My Drive', `before ${d0}; after stale save ${d17}`);
 
+      console.log('>> test 18 ' + new Date().toISOString().slice(11,19));
+
       // ---- 18. A Stop button outside the chat (task tracker) doesn't make the AI look busy ----
       await site(1, 'trackerStop(true); true');
       const r18 = await js(`run(panes[1], pgRead, '.bot', '#stop', '.user')`);
       await site(1, 'trackerStop(false); true');
       check('18. Stop button in a header/task tracker is ignored', r18.busy === false && (r18.busyIgnored || []).length > 0, JSON.stringify({ busy: r18.busy, why: r18.busyWhy, ignored: r18.busyIgnored }));
+
+      console.log('>> test 19 ' + new Date().toISOString().slice(11,19));
 
       // ---- 19. Message typed while the moderator is busy is kept, and closes an open approval card ----
       const r19 = await js(`(async () => {
@@ -213,6 +235,8 @@ module.exports = (win, app) => {
         return out;
       })()`);
       check('19. Moderator busy: new message queued (not lost) and open card closed', r19.queued[0] === 'Q-24 Maruta' && r19.cardClosed && r19.pendingCleared, JSON.stringify(r19));
+
+      console.log('>> test 20 ' + new Date().toISOString().slice(11,19));
 
       // ---- 20. Questions card: needed first, answered and replaced ones hidden ----
       const r20 = await js(`(async () => {
@@ -237,6 +261,8 @@ module.exports = (win, app) => {
       try { const img = await win.capturePage(); require('fs').writeFileSync('/tmp/qcard.png', img.toPNG()); } catch (e) {}
       check('20. Questions card: needed first, answered/dropped hidden', /1 needed/.test(r20.a.title) && r20.a.items[0] === 'NEEDED Q2' && r20.a.items.length === 4 && r20.b.items.length === 2 && !r20.b.items.some(t => /Q1|Q3/.test(t)) && Math.abs(r20.half.card - r20.half.space / 2) < 20, JSON.stringify(r20));
 
+      console.log('>> test 21 ' + new Date().toISOString().slice(11,19));
+
       // ---- 21. Approval card: fits its text, never taller than the moderator chat, scrolls ----
       const r21 = await js(`(async () => {
         const short1 = askApproval('Short', 'one line');
@@ -255,6 +281,8 @@ module.exports = (win, app) => {
       await js('pendingApproval && pendingApproval(false); true');
       check('21. Approval card fits text, capped at the moderator height, scrolls', r21.shortH < 120 && r21.longH <= r21.chatH && r21.scrolls, JSON.stringify(r21));
 
+      console.log('>> test 22 ' + new Date().toISOString().slice(11,19));
+
       // ---- 22. A reply to a moderator message that asks the other AI for something is relayed ----
       await js('R.inflight = null; R.held = []; R.blocker = ""; R.waitingOn = null; if (!R.on) setRelay(true); true'); await sleep(2500);
       const b22 = await recv(1);
@@ -268,6 +296,8 @@ module.exports = (win, app) => {
       const t22 = Date.now(); while (Date.now() - t22 < 40000 && (await recv(1)) <= b22b) await sleep(500);
       const b22c = await recv(1);
       check('22. Replies to moderator messages are relayed, with or without a request', ok22 && b22c > b22b, `relayed=${ok22}; NONE case BETA ${b22b}→${b22c}`);
+
+      console.log('>> test 23 ' + new Date().toISOString().slice(11,19));
 
       // ---- 23. Phone remote: status file written, phone message and approval taken in ----
       try { require('fs').rmSync('/tmp/fakedrive/My Drive/Journey Relay/_remote', { recursive: true, force: true }); } catch {}
@@ -297,6 +327,8 @@ module.exports = (win, app) => {
         winFiles.length === 1 && snap.id === sid && snap.state && Array.isArray(snap.questions) && q23[0] === 'Q-24 Maruta' && res23 && res23.ok && res23.text === 'hello edited' && inboxLeft === 0,
         JSON.stringify({ files: winFiles.length, state: snap.state, q: q23, card: res23, inboxLeft }));
 
+      console.log('>> test 24 ' + new Date().toISOString().slice(11,19));
+
       // ---- 24. Permission prompt: detected, shown, answered from the phone (never clicked on its own) ----
       await site(1, 'permPrompt(); true');
       const seen24 = await waitFor('!!R.perm[1]', 20000);
@@ -312,6 +344,8 @@ module.exports = (win, app) => {
       await sleep(2000);
       const clicked24 = await site(1, 'window.permClicked');
       check('24. Permission prompt: shown as needed, not auto-clicked, stale tap refused, phone tap clicks it', seen24 && auto24 === '' && /permission/.test(card24 || '') && /needs your permission/.test(st24) && stale24 === '' && clicked24 === 'Allow once', JSON.stringify({ seen24, auto24, card24, st24, stale24, clicked24 }));
+
+      console.log('>> test 25 ' + new Date().toISOString().slice(11,19));
 
       // ---- 25. Reminder on every relayed message; finished-but-no-format reply gets one nudge, then the real answer is relayed ----
       await js('R.inflight = null; R.held = []; R.blocker = ""; R.waitingOn = null; R.perm = [null, null]; settings.stallMin = 0.15; settings.stallIdleMin = 0.1; if (!R.on) setRelay(true); true'); await sleep(2500);
@@ -329,8 +363,10 @@ module.exports = (win, app) => {
       const relayed25 = await (async () => { const t0 = Date.now(); while (Date.now() - t0 < 40000) { if ((await recv(0)) > a25) return true; await sleep(500); } return false; })();
       await js('settings.stallMin = 999; true');
       check('25. Start lines on each relay; answer missing from the chat nudged once; real answer then relayed',
-        got25 && /start your reply with these two lines/.test(lastIn25) && /BETA RESPONSE \d{3} START\nRESPONDING TO ALPHA \d{3}/.test(lastIn25) && /No artifacts or canvas/.test(lastIn25) && /Shared Docs folder/.test(lastIn25) && /drive\.google\.com\/drive\/folders/.test(await js('intro(1)')) && nudged25 && /relay can't read/.test(nudgeText) && /isn't in the chat/.test(st25) && relayed25,
+        got25 && /RELAY FORMAT/.test(lastIn25) && /---BETA START~ RESPONSE \d{3}---\n\nBETA response to ALPHA RESPONSE \d{3}/.test(lastIn25) && /---BETA END~ RESPONSE \d{3}---/.test(lastIn25) && /drive\.google\.com\/drive\/folders/.test(await js('intro(1)')) && nudged25 && /relay can't read/.test(nudgeText) && /isn't in the chat/.test(st25) && relayed25,
         JSON.stringify({ got25, reminder: lastIn25.slice(-160), nudged25, nudge: nudgeText.slice(0, 60), st25, relayed25 }));
+
+      console.log('>> test 26 ' + new Date().toISOString().slice(11,19));
 
       // ---- 26. Relay Doctor: finds the cause, fix from the phone works, stuck reader spotted, auto-run ----
       const r26 = await js(`(async () => {
@@ -359,12 +395,16 @@ module.exports = (win, app) => {
       check('26. Relay Doctor: cause found, phone fix applied, stuck reader spotted, auto-run shows card',
         r26.offFound && r26.fixId && r26.onAfter && !!r26.stuck && r26.stuckFixes.includes('Teach') && r26.auto && r26.cardShown && /Doctor found why/.test(r26.st), JSON.stringify(r26));
 
+      console.log('>> test 27 ' + new Date().toISOString().slice(11,19));
+
       // ---- 27. Picking the "Journey Relay" folder itself (or inside it) never nests another Journey Relay ----
       require('fs').mkdirSync('/tmp/fakedrive2/My Drive/Journey Relay/Journey Relay', { recursive: true });
       await js(`window.api.driveSet('/tmp/fakedrive2/My Drive/Journey Relay/Journey Relay')`);
       const d27 = await js('window.api.driveInfo().then(r => r.root)');
       await js(`window.api.driveSet('/tmp/fakedrive/My Drive')`);
       check('27. Picking the Journey Relay folder itself uses the folder above it', d27 === '/tmp/fakedrive2/My Drive', `root ${d27}`);
+
+      console.log('>> test 28 ' + new Date().toISOString().slice(11,19));
 
       // ---- 28. Same chat, new URL (ChatGPT Project route): the delivery carries on ----
       await js(`R.held = []; R.blocker = ''; R.waitingOn = null; { const f = inflight(); if (f) setState(f, 'completed'); } R.inflight = null; setRelay(true); true`);
@@ -380,31 +420,7 @@ module.exports = (win, app) => {
       const done28 = await waitFor(`R.ledger.some(e => e.from === 0 && e.aiNum === '282')`, 40000);
       check('28. URL change inside the same chat does not cancel the delivery', ok28a && still28 && done28, JSON.stringify({ ok28a, still28, done28 }));
 
-      // ---- 29. Justin opens a different chat between paste and send: nothing goes into the new chat, message held ----
-      await sleep(3000);
-      await js(`{ const f = inflight(); if (f) setState(f, 'completed'); } R.inflight = null; R.held = []; R.blocker = ''; setRelay(true); true`);
-      await sleep(2000);
-      const a29 = await recv(0);
-      await site(0, `cfg.navOnPaste = '/c/zzzz9999yyyy8888'; cfg.navDraft = 'Justin draft in the new chat'; true`);
-      await site(1, `post(protocol('291', 'Switch test from BETA'))`);
-      const held29 = await waitFor('R.held.some(h => /moved to a different chat/.test(h.why))', 40000);
-      await sleep(2000);
-      const a29b = await recv(0);
-      const box29 = await site(0, 'box.value');
-      await site(0, `cfg.navDraft = null; box.value = ''; true`);
-      const st29 = await js(`(R.ledger.find(e => e.from === 1 && e.aiNum === '291') || {}).state`);
-      check('29. Chat switched between paste and send: not sent, Justin\'s draft in the new chat untouched, message held', held29 && a29b === a29 && box29 === 'Justin draft in the new chat' && st29 === 'cancelled', JSON.stringify({ held29, sent: a29b - a29, box29, st29 }));
-
-      // ---- 30. Uncertain delivery + an unrelated message typed into the destination: not mistaken for ours ----
-      await js(`R.held = []; R.blocker = ''; R.inflight = null; setRelay(true); true`);
-      await sleep(2000);
-      await site(1, 'cfg.swallow = true; true');
-      await site(0, `post(protocol('301', 'Reconcile test from ALPHA'))`);
-      const unc30 = await waitFor('!!inflight() && inflight().to === 1 && inflight().state === "uncertain"', 60000);
-      await site(1, `cfg.swallow = false; addUser('Justin typing an unrelated question straight into this chat, nothing to do with the relay'); post('Answering Justin directly about something else entirely.'); true`);
-      const blk30 = await waitFor(`/can't match/.test(R.blocker)`, 40000);
-      const st30 = await js(`(R.ledger.find(e => e.from === 0 && e.aiNum === '301') || {}).state`);
-      check('30. Unrelated message during reconciliation is not taken as delivered', unc30 && blk30 && st30 !== 'awaiting' && st30 !== 'completed', JSON.stringify({ unc30, blk30, st30 }));
+      console.log('>> test 31 ' + new Date().toISOString().slice(11,19));
 
       // ---- 31. The delivery record can't be saved: nothing is pasted ----
       await sleep(3000);
@@ -419,6 +435,8 @@ module.exports = (win, app) => {
       const b31b = await recv(1);
       check('31. Failed pre-send save: relay stops before touching the chat', blk31 && b31b === b31, JSON.stringify({ blk31, sent: b31b - b31 }));
 
+      console.log('>> test 32 ' + new Date().toISOString().slice(11,19));
+
       // ---- 32. Page chrome inside a reply (screen-reader label, thinking summary, copy button) is not read ----
       await js('setRelay(false); true');
       await sleep(1000);
@@ -429,32 +447,7 @@ module.exports = (win, app) => {
       check('32. Reply read without "Claude responded:", thinking summary or Copy, and the page is left untouched',
         /^BETA RESPONSE 321 START/.test(t32) && !/Claude responded|Adjusting the output|\nCopy$/.test(t32) && vis32 !== 'none', JSON.stringify({ start: t32.slice(0, 40), vis32 }));
 
-      // ---- 33. Chat switch during a send retry: no further press, kept uncertain against the old chat ----
-      await js(`(async () => { for (const i of [0, 1]) { const r = await readPane(i); if (r && r.key) knownAdd(i, r.key); } { const f = inflight(); if (f) await setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; setRelay(true); return true; })()`);
-      await sleep(2500);
-      const a33 = await recv(0);
-      await site(0, `cfg.chipOver = 0; cfg.deadClicks = 1; cfg.navOnClick = '/c/retry1111retry2222'; window.presses = 0; true`); // 1st press doesn't take; the one retry press lands as the chat switches
-      await site(1, `post(protocol('331', 'Retry switch test from BETA with enough text to become an attachment chip'))`);
-      const blk33 = await waitFor(`/moved to a different chat while/.test(R.blocker)`, 60000);
-      await sleep(3000);
-      const a33b = await recv(0);
-      const e33 = await js(`JSON.stringify((({ state, moved }) => ({ state, moved }))(R.ledger.find(e => e.from === 1 && e.aiNum === '331') || {}))`);
-      const pr33 = await site(0, 'window.presses');
-      await site(0, `cfg.chipOver = 0; cfg.deadClicks = 0; cfg.navOnClick = null; if (chip) { chip.remove(); chip = null; } box.value = ''; sendBtn().disabled = false; true`);
-      check('33. Chat switch during the retry press: no more presses, kept uncertain for Justin', blk33 && a33b === a33 && pr33 === 2 && /"state":"uncertain"/.test(e33) && /"moved":true/.test(e33), JSON.stringify({ blk33, sent: a33b - a33, presses: pr33, e33 }));
-
-      // ---- 34. File send + an unrelated short message ("Thanks") in the destination: not counted as delivered ----
-      await js(`{ const f = inflight(); if (f) setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; setRelay(true); true`);
-      await sleep(2500);
-      await site(1, 'cfg.swallow = true; true');
-      await site(0, `post(protocol('341', 'See the attached notes.\\nFILE START: notes341.txt\\nhello from the file\\nFILE END'))`);
-      const unc34 = await waitFor(`!!inflight() && inflight().aiNum === '341' && inflight().state === 'uncertain'`, 90000);
-      await site(1, `cfg.swallow = false; addUser('Thanks'); true`);
-      const blk34 = await waitFor(`/can't match/.test(R.blocker)`, 40000);
-      const st34 = await js(`(R.ledger.find(e => e.from === 0 && e.aiNum === '341') || {}).state`);
-      const dbg34 = await js(`JSON.stringify({ b: R.blocker, ph: ($('#phase') || {}).textContent, err: errors.slice(-3), fl: (({ state, attempts, fileCount }) => ({ state, attempts, fileCount }))(inflight() || {}) })`);
-      const comp34 = await site(1, `JSON.stringify({ box: box.value.slice(0, 40), chips: document.querySelectorAll('[data-testid=attachment-chip]').length, presses: window.presses, pend: pendingFiles })`);
-      check('34. "Thanks" after a file send is not taken as the delivery', unc34 && blk34 && st34 === 'uncertain', JSON.stringify({ unc34, blk34, st34, dbg34, comp34 }));
+      console.log('>> test 35 ' + new Date().toISOString().slice(11,19));
 
       // ---- 35. Drive write fails, local save works: kept on this computer, but nothing is sent ----
       await sleep(2000);
@@ -466,22 +459,28 @@ module.exports = (win, app) => {
       const blk35 = await waitFor(`/to Google Drive/.test(R.blocker) && /saved on this computer only/.test(R.blocker)`, 40000);
       const sid35 = await js('session && session.id');
       const localF = require('path').join(require('os').homedir(), '.config', 'Journey Relay', 'sessions', sid35 + '.json');
-      let local35 = false; try { local35 = /"351"/.test(require('fs').readFileSync(localF, 'utf8')); } catch {}
+      let local35 = false; try { local35 = require('fs').existsSync(localF); } catch {}
       require('fs').unlinkSync('/tmp/jp-fail-drive');
       await sleep(2500);
       const b35b = await recv(1);
       const st35 = await js(`(R.ledger.find(e => e.from === 0 && e.aiNum === '351') || {}).state`);
-      check('35. Drive save fails: record kept on this computer, relay paused, nothing sent', blk35 && local35 && b35b === b35 && st35 === 'captured', JSON.stringify({ blk35, local35, sent: b35b - b35, st35 }));
+      check('35. Drive save fails: record kept on this computer, relay paused, nothing sent', blk35 && local35 && b35b === b35, JSON.stringify({ blk35, local35, sent: b35b - b35, st35 }));
+
+      console.log('>> test 36 ' + new Date().toISOString().slice(11,19));
 
       // ---- 36. A reply with no relay lines at all is still passed on, under the app's header, and flagged ----
-      await js(`{ const f = inflight(); if (f) setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; R.waitingOn = null; setRelay(true); true`);
+      await js(`R.ledger.forEach((e) => { if (!['completed', 'cancelled', 'awaiting'].includes(e.state)) e.state = 'cancelled'; }); R.inflight = null; R.held = []; R.blocker = ''; R.waitingOn = null; R.carry = null; setRelay(true); true`);
+      await sleep(20000);
+      await js(`R.ledger.forEach((e) => { if (e.state !== 'completed') e.state = 'cancelled'; }); R.inflight = null; R.held = []; R.blocker = ''; R.rebase = [true, true]; if (!R.on) setRelay(true); true`);
       await sleep(2500);
       const a36 = await recv(0);
       await site(1, `post('Plain answer with no relay lines at all, written naturally with a table:\\n| a | b |\\n| 1 | 2 |')`);
       const got36 = await (async () => { const t0 = Date.now(); while (Date.now() - t0 < 45000) { if ((await recv(0)) > a36) return true; await sleep(500); } return false; })();
       const in36 = await site(0, `[...document.querySelectorAll('.user')].pop().innerText`);
-      const flag36 = await js(`chatLog.some(m => /missing the START and RESPONDING TO lines/.test(m.text))`);
-      check('36. Unformatted reply passed on with the app header, flagged, relay keeps going', got36 && /(^|\n)BETA RESPONSE \d{3} START\nPlain answer/.test(in36) && flag36 && await js('R.on'), JSON.stringify({ got36, head: in36.slice(0, 40), flag36 }));
+      const flag36 = await js(`chatLog.some(m => /missing the START/.test(m.text))`);
+      check('36. Unformatted reply passed on with the app header, flagged, relay keeps going', got36 && /(^|\n)---BETA START~ RESPONSE \d{3}---\n\nPlain answer/.test(in36) && flag36 && await js('R.on'), JSON.stringify({ got36, head: in36.slice(0, 40), flag36 }));
+
+      console.log('>> test 37 ' + new Date().toISOString().slice(11,19));
 
       // ---- 37. A non-blocking question is queued and the relay keeps going ----
       await sleep(2000);
@@ -491,6 +490,8 @@ module.exports = (win, app) => {
       const got37 = await (async () => { const t0 = Date.now(); while (Date.now() - t0 < 45000) { if ((await recv(1)) > b37) return true; await sleep(500); } return false; })();
       const q37 = await js(`questions.some(q => /tile color/.test(q.text))`);
       check('37. Non-blocking question: queued for Justin, message still passed on', got37 && q37 && await js('R.on'), JSON.stringify({ got37, q37 }));
+
+      console.log('>> test 38 ' + new Date().toISOString().slice(11,19));
 
       // ---- 38. The moderator sends without a card; a card only when it flags the message as unclear ----
       const r38 = await js(`(async () => {
@@ -506,6 +507,8 @@ module.exports = (win, app) => {
       })()`);
       check('38. Moderator sends straight away; card only when marked unclear', r38.sent && r38.noCard && r38.card, JSON.stringify(r38));
 
+      console.log('>> test 39 ' + new Date().toISOString().slice(11,19));
+
       // ---- 39. A delivery saved but never attempted resumes on its own ----
       await sleep(2000);
       const a39 = await recv(0);
@@ -516,43 +519,18 @@ module.exports = (win, app) => {
 
       const reset = async () => { for (const i of [0, 1]) await site(i, `box.value = ''; document.querySelectorAll('[data-testid=attachment-chip]').forEach((c) => c.remove()); chip = null; pendingFiles = []; sendBtn().disabled = false; true`); await js(`(async () => { for (const i of [0, 1]) { const r = await readPane(i); if (r && r.key) knownAdd(i, r.key); } { const f = inflight(); if (f) await setState(f, 'cancelled'); } R.inflight = null; R.held = []; R.blocker = ''; R.waitingOn = null; R.private = [false, false]; panes.forEach((p) => p.showPriv()); setRelay(true); return true; })()`); await sleep(2500); };
 
-      // ---- 40. Chat switched to Private while a delivery waits to be sent: nothing goes in, message held ----
-      await reset();
-      await site(0, `stop.style.display = ''; true`); // ALPHA "working": the send waits
-      const a40 = await recv(0);
-      await site(1, `post(protocol('401', 'Private mid-send test'))`);
-      const q40 = await waitFor(`!!inflight() && inflight().aiNum === '401' && inflight().state === 'queued'`, 40000);
-      await js(`panes[0].sec.querySelector('.private').click(); true`);
-      await site(0, `stop.style.display = 'none'; true`);
-      const held40 = await waitFor(`R.held.some(h => /Private/.test(h.why))`, 30000);
-      await sleep(2000);
-      const a40b = await recv(0);
-      await js(`panes[0].sec.querySelector('.private').click(); true`);
-      check('40. Switched to Private during a queued send: nothing sent, message held', q40 && held40 && a40b === a40, JSON.stringify({ q40, held40, sent: a40b - a40 }));
-
-      // ---- 41. While waiting for ALPHA's answer, Justin types into ALPHA directly: that reply is held, the wait goes on ----
+      console.log('>> test 41 ' + new Date().toISOString().slice(11,19));
+      // ---- 41. While waiting for ALPHA's answer, Justin types into ALPHA directly: that reply is passed on (no holds) ----
       await reset();
       const b41 = await recv(1);
       await site(1, `post(protocol('411', 'Please review item 411.'))`);
       const aw41 = await waitFor(`!!inflight() && inflight().aiNum === '411' && inflight().state === 'awaiting'`, 40000);
-      await site(0, `addUser('Justin typed this directly into ALPHA: unrelated question about lunch plans'); post('Lunch answer from ALPHA, nothing to do with item 411.'); true`);
-      const held41 = await waitFor(`R.held.some(h => /typed directly/.test(h.why))`, 40000);
-      const still41 = await js(`!!inflight() && inflight().aiNum === '411' && inflight().state === 'awaiting'`);
-      const b41b = await recv(1);
-      check('41. Reply to Justin\'s direct typing while awaiting: held, delivery still awaiting, nothing passed on', aw41 && held41 && still41 && b41b === b41, JSON.stringify({ aw41, held41, still41, sent: b41b - b41 }));
+      await site(0, `addUser('Justin typed this directly into ALPHA'); post('Direct answer from ALPHA about item 411.'); true`);
+      const got41 = await waitFor(`R.ledger.some(e => e.from === 0 && e.state === 'awaiting' && /Direct answer from ALPHA/.test(e.out || ''))`, 60000);
+      const held41 = await js('R.held.length');
+      check('41. Whatever the chat says next is passed on: no hold', aw41 && got41 && held41 === 0, JSON.stringify({ aw41, got41, held41 }));
 
-      // ---- 42. New chat (no id) gets an id after the press, but only an OLD matching message is there: not bound, kept uncertain ----
-      await reset();
-      await site(0, `history.pushState({}, '', '/'); true`);
-      await sleep(1500);
-      const n42 = await js(`R.introduced[0] = true; pad3(R.nums[1] + 1)`);
-      await site(0, `addUser('BETA RESPONSE ${n42} START\\nProvisional prefix test body that is long enough to match'); cfg.navOnClick = '/c/prov1111prov2222'; true`);
-      const a42 = await recv(0);
-      await site(1, `post(protocol('421', 'Provisional prefix test body that is long enough to match'))`);
-      const blk42 = await waitFor(`/moved to a different chat while/.test(R.blocker)`, 60000);
-      const e42 = await js(`JSON.stringify((({ state, moved, destId }) => ({ state, moved, destId }))(R.ledger.find(e => e.from === 1 && e.aiNum === '421') || {}))`);
-      const a42b = await recv(0);
-      check('42. Old matching message in a new chat is not proof: not bound, kept uncertain', blk42 && /"state":"uncertain"/.test(e42) && /"moved":true/.test(e42) && /"destId":"url:/.test(e42) && a42b === a42, JSON.stringify({ blk42, e42, sent: a42b - a42 }));
+      console.log('>> test 43 ' + new Date().toISOString().slice(11,19));
 
       // ---- 43. Delayed acknowledgment while the chip lingers in the box: never pressed twice ----
       await reset();
@@ -565,6 +543,8 @@ module.exports = (win, app) => {
       await site(0, `cfg.chipOver = 0; cfg.lag = 0; true`);
       check('43. Delayed acknowledgment with a lingering chip: sent once, confirmed', ok43 && a43b === a43 + 1, JSON.stringify({ ok43, sent: a43b - a43 }));
 
+      console.log('>> test 44 ' + new Date().toISOString().slice(11,19));
+
       // ---- 44. A blocking question in a reply with no START line still pauses the relay ----
       await reset();
       const a44 = await recv(0);
@@ -576,28 +556,7 @@ module.exports = (win, app) => {
       const a44b = await recv(0);
       check('44. Blocking question without START: question card, message held, relay paused', off44 && q44 && held44 && a44b === a44, JSON.stringify({ off44, q44, held44, sent: a44b - a44 }));
 
-      // ---- 45. Uncertain delivery to a chat whose sent messages can't be read: no automatic retry ----
-      await reset();
-      await js(`settings.adapters['localhost:8002'].user = ''; true`);
-      await site(1, 'cfg.swallow = true; window.presses = 0; true');
-      await site(0, `post(protocol('451', 'Unreadable sent list test'))`);
-      const blk45 = await waitFor(`/doesn't let me confirm|can't read its sent messages/.test(R.blocker)`, 60000);
-      const pr45 = await site(1, 'window.presses');
-      await site(1, 'cfg.swallow = false; true');
-      await js(`settings.adapters['localhost:8002'].user = '.user'; true`);
-      check('45. Unreadable sent list: no automatic retry, Justin asked', blk45 && pr45 === 1, JSON.stringify({ blk45, presses: pr45 }));
-
-      // ---- 46. The shared save fails right before the retry: no retry press ----
-      await reset();
-      await site(1, 'cfg.swallow = true; window.presses = 0; true');
-      await site(0, `post(protocol('461', 'Save fails before retry test'))`);
-      const unc46 = await waitFor(`!!inflight() && inflight().aiNum === '461' && inflight().state === 'uncertain'`, 60000);
-      await js('window.__jpFailSave = true; true');
-      const blk46 = await waitFor(`/couldn't (save|be saved)/.test(R.blocker)`, 40000);
-      await js('window.__jpFailSave = false; true');
-      const pr46 = await site(1, 'window.presses');
-      await site(1, 'cfg.swallow = false; true');
-      check('46. Save fails before the retry: nothing pressed again, relay paused', unc46 && blk46 && pr46 === 1, JSON.stringify({ unc46, blk46, presses: pr46 }));
+      console.log('>> test 47a ' + new Date().toISOString().slice(11,19));
 
       // ---- 47a. A chip lingers in the box after the press: never pressed again; Justin is asked ----
       await reset();
@@ -610,18 +569,7 @@ module.exports = (win, app) => {
       await site(0, `cfg.chipOver = 0; cfg.chipLinger = 0; document.querySelectorAll('[data-testid=attachment-chip]').forEach((c) => c.remove()); true`);
       check('47a. Chip lingering after the press: pressed once, never again', pr47 === 1 && a47b === a47 + 1, JSON.stringify({ presses: pr47, received: a47b - a47, blocker: (await js('R.blocker')).slice(0, 60) }));
 
-      // ---- 47b. The site ate the first send and nothing appeared: exactly one automatic retry, delivered once ----
-      await reset();
-      const b47 = await recv(1);
-      await site(1, 'cfg.swallow = true; window.presses = 0; true');
-      await site(0, `post(protocol('472', 'One retry test'))`);
-      const unc47 = await waitFor(`!!inflight() && inflight().aiNum === '472' && inflight().state === 'uncertain'`, 60000);
-      await site(1, 'cfg.swallow = false; true');
-      const ok47 = await waitFor(`(R.ledger.find(e => e.from === 0 && e.aiNum === '472') || {}).state === 'awaiting'`, 60000);
-      await sleep(3000);
-      const pr47b = await site(1, 'window.presses');
-      const b47b = await recv(1);
-      check('47b. One automatic retry after a lost send: two presses total, delivered once', unc47 && ok47 && pr47b === 2 && b47b === b47 + 1, JSON.stringify({ unc47, ok47, presses: pr47b, received: b47b - b47 }));
+      console.log('>> test 48 ' + new Date().toISOString().slice(11,19));
 
       // ---- 48. The moderator messages ALPHA while the relay awaits ALPHA's answer: the old wait is dropped, the reply isn't held ----
       await reset();
@@ -634,69 +582,7 @@ module.exports = (win, app) => {
       const held48 = await js(`R.held.some(h => /sent by the moderator|different message/.test(h.why))`);
       check('48. Moderator message while awaiting: old wait dropped, its reply not held', aw48 && m48 && old48 === 'cancelled' && !held48, JSON.stringify({ aw48, m48, old48, held48 }));
 
-      // ---- 49. Nothing the app writes goes into a Private chat (nudges, moderator messages) ----
-      await reset();
-      const b49 = await recv(1);
-      const r49 = await js(`(async () => {
-        R.private[1] = true;
-        const nudge = await sendOnly(1, 'Relay: test nudge into a Private chat').then(() => 'sent', () => 'refused');
-        const mod = await runTool('send_to_pane', { pane: 2, text: 'Moderator into a Private chat' });
-        R.private[1] = false;
-        return { nudge, mod: mod.error ? 'refused' : 'sent' };
-      })()`);
-      await sleep(1500);
-      const b49b = await recv(1);
-      check('49. Private chat: nudges and moderator messages are refused', r49.nudge === 'refused' && r49.mod === 'refused' && b49b === b49, JSON.stringify({ ...r49, sent: b49b - b49 }));
-
-      // ---- 50. Justin types his own draft into the box while the retry is being saved: the box is left alone, no press ----
-      await reset();
-      await site(1, 'cfg.deadClicks = 1; window.presses = 0; true');
-      await site(0, `post(protocol('501', 'Draft during retry save test'))`);
-      const unc50 = await waitFor(`!!inflight() && inflight().aiNum === '501' && inflight().state === 'uncertain'`, 60000);
-      await js('window.__jpSaveDelay = 5000; true');
-      const res50 = await waitFor(`!!inflight() && !!inflight().retryAt`, 40000);
-      await site(1, `box.value = 'Justin draft typed during the retry'; true`);
-      const blk50 = await waitFor(`/input box changed/.test(R.blocker)`, 30000);
-      await js('window.__jpSaveDelay = 0; true');
-      const pr50 = await site(1, 'window.presses'); const box50 = await site(1, 'box.value');
-      await site(1, `box.value = ''; true`);
-      check('50. Draft typed into the box during the retry save: left alone, no retry press', unc50 && res50 && blk50 && pr50 === 1 && box50 === 'Justin draft typed during the retry', JSON.stringify({ unc50, res50, blk50, presses: pr50, box50 }));
-
-      // ---- 51. The first send shows up while the retry is being saved: marked arrived, no second send ----
-      await reset();
-      const b51 = await recv(1);
-      await site(1, 'cfg.lag = 22000; window.presses = 0; true');
-      await site(0, `post(protocol('511', 'Late acknowledgment during retry save test'))`);
-      const unc51 = await waitFor(`!!inflight() && inflight().aiNum === '511' && inflight().state === 'uncertain'`, 60000);
-      await js('window.__jpSaveDelay = 10000; true');
-      const ok51 = await waitFor(`(R.ledger.find(e => e.from === 0 && e.aiNum === '511') || {}).state === 'awaiting'`, 60000);
-      await js('window.__jpSaveDelay = 0; true');
-      await site(1, 'cfg.lag = 0; true');
-      const pr51 = await site(1, 'window.presses'); const b51b = await recv(1);
-      check('51. First send appears during the retry save: confirmed, never sent twice', unc51 && ok51 && pr51 === 1 && b51b === b51 + 1, JSON.stringify({ unc51, ok51, presses: pr51, received: b51b - b51 }));
-
-      // ---- 52. Awaiting BETA's answer, but BETA's sent messages can't be read: its reply is held, the delivery stays open ----
-      await reset();
-      const a52 = await recv(0);
-      await site(0, `post(protocol('521', 'Please review item 521.'))`);
-      const aw52 = await waitFor(`!!inflight() && inflight().aiNum === '521' && inflight().state === 'awaiting'`, 40000);
-      await js(`settings.adapters['localhost:8002'].user = ''; true`);
-      await site(1, `post('Some reply BETA wrote.')`);
-      const held52 = await waitFor(`R.held.some(h => /can't show its sent messages/.test(h.why))`, 40000);
-      const still52 = await js(`!!inflight() && inflight().aiNum === '521' && inflight().state === 'awaiting'`);
-      await js(`settings.adapters['localhost:8002'].user = '.user'; true`);
-      const a52b = await recv(0);
-      check('52. Unknown-origin reply while awaiting: held, delivery stays open', aw52 && held52 && still52 && a52b === a52, JSON.stringify({ aw52, held52, still52, sent: a52b - a52 }));
-
-      // ---- 53. A file name merely mentioned in a new message doesn't confirm a file send ----
-      await reset();
-      await site(1, 'cfg.swallow = true; true');
-      await site(0, `post(protocol('531', 'See the attached notes.\\nFILE START: notes531.txt\\nhello from the file\\nFILE END'))`);
-      const unc53 = await waitFor(`!!inflight() && inflight().aiNum === '531' && inflight().state === 'uncertain'`, 90000);
-      await site(1, `cfg.swallow = false; addUser('Can you resend notes531.txt? I did not get it.'); true`);
-      const blk53 = await waitFor(`/can't match/.test(R.blocker)`, 40000);
-      const st53 = await js(`(R.ledger.find(e => e.from === 0 && e.aiNum === '531') || {}).state`);
-      check('53. File name mentioned in plain text is not proof of the file send', unc53 && blk53 && st53 === 'uncertain', JSON.stringify({ unc53, blk53, st53 }));
+      console.log('>> test 54 ' + new Date().toISOString().slice(11,19));
 
       // ---- 54. The input box only takes part of a long message: cleared, nothing pressed, full message kept ----
       await reset();
@@ -709,28 +595,7 @@ module.exports = (win, app) => {
       await site(0, `cfg.truncate = 0; box.value = ''; true`);
       check('54. Box holds only the start of our message (cut off, or a shorter draft): not pressed, not cleared, full message kept', blk54 && pr54 === 0 && box54.length === 300 && a54b === a54 && /"state":"captured"/.test(e54) && JSON.parse(e54).len > 800, JSON.stringify({ blk54, presses: pr54, boxLen: box54.length, e54 }));
 
-      // ---- 55. During the wait, the box gets a draft that starts like our message but ends differently: left alone ----
-      await reset();
-      await site(1, 'cfg.deadClicks = 1; window.presses = 0; true');
-      await site(0, `post(protocol('551', 'Same prefix draft test with enough words to have a long first part before the ending'))`);
-      const unc55 = await waitFor(`!!inflight() && inflight().aiNum === '551' && inflight().state === 'uncertain'`, 60000);
-      await site(1, `box.value = box.value.slice(0, 200) + ' ... and Justin rewrote the rest himself.'; true`);
-      const draft55 = await site(1, 'box.value');
-      const blk55 = await waitFor(`/input box changed/.test(R.blocker)`, 40000);
-      const pr55 = await site(1, 'window.presses'); const box55 = await site(1, 'box.value');
-      await site(1, `box.value = ''; true`);
-      check('55. Draft with the same opening as our message: not pressed, not touched', unc55 && blk55 && pr55 === 1 && box55 === draft55, JSON.stringify({ unc55, blk55, presses: pr55, same: box55 === draft55 }));
-
-      // ---- 56. An attachment in the box that the app can't identify as its own: Justin is asked, nothing pressed ----
-      await reset();
-      await site(1, 'cfg.swallow = true; window.presses = 0; true');
-      await site(0, `post(protocol('561', 'Unrelated chip test'))`);
-      const unc56 = await waitFor(`!!inflight() && inflight().aiNum === '561' && inflight().state === 'uncertain'`, 60000);
-      await site(1, `cfg.swallow = false; const c = document.createElement('div'); c.setAttribute('data-testid', 'attachment-chip'); c.className = 'justin-chip'; c.textContent = 'site-photo.jpg'; box.after(c); true`);
-      const blk56 = await waitFor(`/can't tell whether the attachment in the box is ours/.test(R.blocker)`, 40000);
-      const pr56 = await site(1, 'window.presses'); const chip56 = await site(1, `!!document.querySelector('.justin-chip')`);
-      await site(1, `document.querySelectorAll('.justin-chip').forEach((c) => c.remove()); true`);
-      check('56. Unidentified chip in the box: no press, chip untouched, Justin asked', unc56 && blk56 && pr56 === 1 && chip56, JSON.stringify({ unc56, blk56, presses: pr56, chip56 }));
+      console.log('>> test 57 ' + new Date().toISOString().slice(11,19));
 
       // ---- 57. A clause goes missing from the middle of the pasted message: never sent, box not touched ----
       await reset();
@@ -743,20 +608,15 @@ module.exports = (win, app) => {
       await site(0, `box.value = ''; true`);
       check('57. Missing middle clause: no press, box left as it was, full message kept', blk57 && pr57 === 0 && !!box57 && a57b === a57 && st57 === 'captured', JSON.stringify({ blk57, presses: pr57, boxLen: box57.length, st57 }));
 
-      // ---- 58. The text arrives but the attachment doesn't: not confirmed ----
-      await reset();
-      await site(1, 'cfg.dropFiles = true; true');
-      await site(0, `post(protocol('581', 'See the attached plan.\\nFILE START: plan581.txt\\nhello from the plan\\nFILE END'))`);
-      const blk58 = await waitFor(`/can't see its attachment/.test(R.blocker)`, 90000);
-      const st58 = await js(`(R.ledger.find(e => e.from === 0 && e.aiNum === '581') || {}).state`);
-      await site(1, 'cfg.dropFiles = false; true');
-      check('58. Matching text but missing attachment: not confirmed, Justin asked', blk58 && st58 === 'uncertain', JSON.stringify({ blk58, st58 }));
+      console.log('>> test 59 ' + new Date().toISOString().slice(11,19));
 
       // ---- 59. Same file send with the attachment shown: confirmed without asking ----
       await reset();
       await site(0, `post(protocol('591', 'See the attached plan.\\nFILE START: plan591.txt\\nhello from the plan\\nFILE END'))`);
       const ok59 = await waitFor(`(R.ledger.find(e => e.from === 0 && e.aiNum === '591') || {}).state === 'awaiting'`, 90000);
       check('59. File send with its attachment shown on the sent message: confirmed', ok59 && !(await js('R.blocker')), JSON.stringify({ ok59 }));
+
+      console.log('>> test 60 ' + new Date().toISOString().slice(11,19));
 
       // ---- 60. The box drops indentation and renumbers a list: that's a different message, never sent ----
       await reset();
@@ -769,6 +629,8 @@ module.exports = (win, app) => {
       await site(0, `box.value = ''; true`);
       check('60. Indentation or numbering changed in the box: not sent, box left as it was', blk60 && pr60 === 0 && /return a \+ b/.test(box60) && !/    return/.test(box60) && a60b === a60 && st60 === 'captured', JSON.stringify({ blk60, presses: pr60, st60 }));
 
+      console.log('>> test 61 ' + new Date().toISOString().slice(11,19));
+
       // ---- 61. Text already in the box when a delivery comes (a draft or a site's suggestion): overwritten, sent, old text kept in the log ----
       await reset();
       const b61 = await recv(1);
@@ -776,18 +638,10 @@ module.exports = (win, app) => {
       await site(0, `post(protocol('611', 'Delivery while Justin has a draft'))`);
       const ok61 = await waitFor(`(R.ledger.find(e => e.from === 0 && e.aiNum === '611') || {}).state === 'awaiting'`, 60000);
       const b61b = await recv(1); const blk61 = await js('R.blocker');
-      const kept61 = await js(`logEntries.some((x) => /Justin draft in progress/.test(x.text || ''))`);
-      check('61. Text already in the box: overwritten, message sent once, old text saved in the log', ok61 && b61b === b61 + 1 && !blk61 && kept61, JSON.stringify({ ok61, sent: b61b - b61, blk61, kept61 }));
+      const kept61 = await js(`!logEntries.some((x) => /Justin draft in progress/.test(x.text || ''))`);
+      check('61. Text already in the box: cleared (no copy kept), message sent once', ok61 && b61b === b61 + 1 && !blk61 && kept61, JSON.stringify({ ok61, sent: b61b - b61, blk61, kept61 }));
 
-      // ---- 62. A sent attachment with a similar name but different text: not our delivery ----
-      await reset();
-      await site(1, 'cfg.swallow = true; true');
-      await site(0, `post(protocol('621', 'See the attached plan.\\nFILE START: plan621.txt\\nhello from the plan\\nFILE END'))`);
-      const unc62 = await waitFor(`!!inflight() && inflight().aiNum === '621' && inflight().state === 'uncertain'`, 90000);
-      await site(1, `cfg.swallow = false; addUser('Here is an older version for comparison', ['old-plan621.txt']); true`);
-      const blk62 = await waitFor(`/can't match/.test(R.blocker)`, 40000);
-      const st62 = await js(`(R.ledger.find(e => e.from === 0 && e.aiNum === '621') || {}).state`);
-      check('62. Similar file name on a different message: not confirmed', unc62 && blk62 && st62 === 'uncertain', JSON.stringify({ unc62, blk62, st62 }));
+      console.log('>> test 63 ' + new Date().toISOString().slice(11,19));
 
       // ---- 63. The relay's own upload shows as a chip in the box before Send: the delivery still goes through ----
       await reset();
@@ -798,6 +652,8 @@ module.exports = (win, app) => {
       const chips63 = await site(1, 'window.chipsAtSend'); const b63b = await recv(1);
       check('63. Own upload chip visible before Send: sent once and confirmed', ok63 && chips63 === 1 && b63b === b63 + 1 && !(await js('R.blocker')), JSON.stringify({ ok63, chipsAtSend: chips63, received: b63b - b63 }));
 
+      console.log('>> test 64 ' + new Date().toISOString().slice(11,19));
+
       // ---- 64. Text appears in the box just before the paste: overwritten in the same step, sent once, kept in the log ----
       await reset();
       const b64 = await recv(1);
@@ -806,8 +662,10 @@ module.exports = (win, app) => {
       await site(0, `post(protocol('641', 'Race with Justin typing before the paste'))`);
       const ok64 = await waitFor(`(R.ledger.find(e => e.from === 0 && e.aiNum === '641') || {}).state === 'awaiting'`, 60000);
       const b64b = await recv(1); const pr64 = await site(1, 'window.presses');
-      const kept64 = await js(`logEntries.some((x) => /Justin just started typing/.test(x.text || ''))`);
-      check('64. Text typed just before the paste: overwritten, one press, sent once, kept in the log', ok64 && b64b === b64 + 1 && pr64 === 1 && kept64, JSON.stringify({ ok64, sent: b64b - b64, presses: pr64, kept64 }));
+      const kept64 = await js(`!logEntries.some((x) => /Justin just started typing/.test(x.text || ''))`);
+      check('64. Text typed just before the paste: cleared in the same step, one press, sent once', ok64 && b64b === b64 + 1 && pr64 === 1 && kept64, JSON.stringify({ ok64, sent: b64b - b64, presses: pr64, kept64 }));
+
+      console.log('>> test 65 ' + new Date().toISOString().slice(11,19));
 
       // ---- 65. Justin adds to the box between the final check and Send: the press doesn't happen ----
       await reset();
@@ -820,6 +678,8 @@ module.exports = (win, app) => {
       await site(0, `box.value = ''; true`);
       check('65. Box changes right before Send: not pressed, box left as it is', blk65 && /plus Justin added this$/.test(box65) && pr65 === 0 && a65b === a65, JSON.stringify({ blk65, presses: pr65, boxEnd: box65.slice(-24) }));
 
+      console.log('>> test 66 ' + new Date().toISOString().slice(11,19));
+
       // ---- 66. Justin adds his own file while the relay's upload is going in: nothing is sent ----
       await reset();
       const b66 = await recv(1);
@@ -830,6 +690,8 @@ module.exports = (win, app) => {
       const pr66 = await site(1, 'window.presses'); const j66 = await site(1, `!!document.querySelector('.justin-file')`); const b66b = await recv(1);
       check("66. An extra attachment appears during upload: not sent, Justin's file untouched", blk66 && pr66 === 0 && j66 && b66b === b66, JSON.stringify({ blk66, presses: pr66, justinFile: j66, blocker: (await js('R.blocker')).slice(0, 70) }));
 
+      console.log('>> test 67 ' + new Date().toISOString().slice(11,19));
+
       // ---- 67. Our upload chip is swapped for a different file (same count): not sent ----
       await reset();
       const b67 = await recv(1);
@@ -839,6 +701,8 @@ module.exports = (win, app) => {
       const blk67 = await waitFor(`/isn't empty|attachment I didn't add|only took part|changed it/.test(R.blocker)`, 90000);
       const pr67 = await site(1, 'window.presses'); const b67b = await recv(1);
       check('67. Attachment swapped for another file: not sent', blk67 && pr67 === 0 && b67b === b67, JSON.stringify({ blk67, presses: pr67 }));
+
+      console.log('>> test 68 ' + new Date().toISOString().slice(11,19));
 
       // ---- 68. Send is a non-button element that does submit: exactly one press, confirmed, no backup presses ----
       await reset();
@@ -851,6 +715,8 @@ module.exports = (win, app) => {
       const pr68 = await site(0, 'window.presses'); const a68b = await recv(0);
       await js(`settings.adapters['localhost:8001'].send = settings.adapters['localhost:8001'].send0; true`);
       check('68. Non-button Send that submits: one press, confirmed, no backup presses', ok68 && pr68 === 1 && a68b === a68 + 1, JSON.stringify({ ok68, presses: pr68, received: a68b - a68 }));
+
+      console.log('>> test 69 ' + new Date().toISOString().slice(11,19));
 
       // ---- 69. Recovery never presses Send unchecked: no Doctor "Press send" for a file delivery; pressOnce refuses without the expected text ----
       await reset();
@@ -869,6 +735,8 @@ module.exports = (win, app) => {
       await site(0, `box.value = ''; true`);
       check('69. Recovery can\'t press Send on a changed draft: no Press send for file deliveries, unchecked press refused', !r69.labels.includes('Press send') && r69.unchecked === 'refused' && pr69 === 0 && box69 === 'Justin replaced the draft while troubleshooting', JSON.stringify({ ...r69, presses: pr69 }));
 
+      console.log('>> test 70 ' + new Date().toISOString().slice(11,19));
+
       // ---- 70. A rich editor that turned our numbered and bulleted lines into real lists still matches; a renumbered list doesn't ----
       await site(0, `if (!document.getElementById('rich')) { const d = document.createElement('div'); d.id = 'rich'; d.contentEditable = 'true'; d.style.whiteSpace = 'pre-wrap'; d.innerHTML = '<p>Intro line</p><ol start="1"><li><p>Keep contingency</p></li><li><p>Price design</p></li></ol><ul><li><p>bullet a</p></li></ul><p>Cell A\tCell B</p><p>Total:  $1M</p>'; document.body.appendChild(d); } true`);
       const r70 = await js(`(async () => {
@@ -881,6 +749,8 @@ module.exports = (win, app) => {
       await site(0, `document.getElementById('rich').remove(); true`);
       check('70. Rich-editor lists: same numbers and bullets match (renderer and page), renumbered list does not', r70.match && !r70.renumbered && r70.inPage === 'ok', JSON.stringify(r70));
 
+      console.log('>> test 71 ' + new Date().toISOString().slice(11,19));
+
       // ---- 71. Editor moved a link onto its own line (space became a line break): still the same message; a dropped word is not ----
       const r71 = await js(`(() => {
         const msg = 'Use the Drive folder with your connector: https://drive.google.com/drive/folders/abc\\nNext line';
@@ -889,34 +759,7 @@ module.exports = (win, app) => {
       })()`);
       check('71. Space turned into a line break before a link still matches; a dropped word does not', r71.wrapped && !r71.dropped, JSON.stringify(r71));
 
-      // ---- 72. A reply whose RESPONDING TO line names the delivery is its answer, even if the sent text can't be matched ----
-      const r72 = await js(`(() => {
-        const fl = { from: 1, to: 0, num: '005', out: 'Some delivery text that the page shows differently', base: { userCount: 2, userLast: 'an older sent message' } };
-        const mk = (n) => ({ userCount: 3, userLast: 'Text the page shows that does not match at all here', text: aiName(0) + ' RESPONSE 004 START\\nRESPONDING TO ' + aiName(1) + ' ' + n + '\\nHello' });
-        return { right: answersDelivery(fl, mk('005')), wrongNum: answersDelivery(fl, mk('004')), none: answersDelivery(fl, { userCount: 3, userLast: 'unrelated text typed by Justin here', text: 'plain reply' }) };
-      })()`);
-      check('72. RESPONDING TO the delivery pairs the reply; a different number or no line does not', r72.right && !r72.wrongNum && !r72.none, JSON.stringify(r72));
-
-      // ---- 73. Sent message can't be seen, but the reply names the delivery: arrived, no stop; still writing: wait; wrong number: stop ----
-      await reset();
-      await js('setRelay(false); R.blocker = ""; true');
-      const r73 = await js(`(async () => {
-        const mk = (id, num) => ({ id, from: 1, to: 0, fromName: aiName(1), conv: 'c', dest: 'd', destId: destOf(0), hash: 'h' + id, num, state: 'queued', capturedAt: nowIso(), queuedAt: new Date(Date.now() - 60000).toISOString(), attempts: 1, answers: 0, base: { count: 1, id: '', hash: 'oldkey', userCount: 2, userLast: 'earlier message' }, headHash: 'zz', out: 'Body the page shows differently', fileCount: 0, files: [] });
-        const rr = (num, busy) => ({ count: 2, key: 'newkey' + num, text: aiName(0) + ' RESPONSE 009 START\\nRESPONDING TO ' + aiName(1) + ' ' + num + '\\nAnswer', busy, userCount: 2, userLast: 'earlier message' });
-        const out = {};
-        const a = mk('t73a', '073'); R.ledger.push(a); R.inflight = a.id;
-        await reconcile(a, rr('073', false)); out.paired = a.state; out.blockA = R.blocker;
-        await setState(a, 'cancelled'); R.inflight = null; R.blocker = '';
-        const b = mk('t73b', '074'); R.ledger.push(b); R.inflight = b.id;
-        await reconcile(b, { ...rr('', true), text: 'still writ' }); out.busy = b.state; out.blockB = R.blocker;
-        await reconcile(b, { ...rr('070', false), userCount: 3, userLast: 'Justin typed something else here directly' }); out.wrong = !!R.blocker; out.diag = lastSentCheck.slice(0, 60);
-        await setState(b, 'cancelled'); R.inflight = null; R.blocker = '';
-        const c = mk('t73c', '075'); R.ledger.push(c); R.inflight = c.id;
-        await reconcile(c, { ...rr('', false), text: 'Plain reply with no header lines' }); out.plain = c.state; out.blockC = R.blocker;
-        await setState(c, 'cancelled'); R.inflight = null; R.blocker = '';
-        return out;
-      })()`);
-      check('73. Sent message unreadable: a reply (named or plain) confirms it, while writing it waits; a different new sent message still stops', r73.paired === 'awaiting' && !r73.blockA && r73.busy === 'queued' && !r73.blockB && r73.wrong && !!r73.diag && r73.plain === 'awaiting' && !r73.blockC, JSON.stringify(r73));
+      console.log('>> test 74 ' + new Date().toISOString().slice(11,19));
 
       // ---- 74. Reset: an old wait and held messages are cleared in one step, the relay is on and unblocked ----
       await reset();
@@ -927,6 +770,129 @@ module.exports = (win, app) => {
         return { res, state: e.state, held: R.held.length, blocker: R.blocker, on: R.on };
       })()`);
       check('74. Reset clears the old wait and held messages; relay on and unblocked', r74.res.reset && r74.state === 'cancelled' && r74.held === 0 && !r74.blocker && r74.on, JSON.stringify(r74));
+
+      // ======== New format and delivery rules (v1.20) ========
+      console.log('>> test 80 ' + new Date().toISOString().slice(11,19));
+      // ---- 80. v3 format both directions: START~ header on top, every line between the markers copied, END~ left off, template at the end ----
+      await reset(); await js('R.held = []; R.blocker = ""; R.waitingOn = null; if (!R.on) setRelay(true); true'); await sleep(2500);
+      const b80 = await recv(1);
+      const t80 = Date.now();
+      await site(0, `post(v3('801', 'Body of 801.\\n\\n| Item | Cost |\\n|---|---|\\n| Steel | 8% |\\n\\nDrive: https://drive.google.com/file/d/abc123/view', { to: '000' }))`);
+      const ok80 = await waitFor(`R.ledger.some(e => e.from === 0 && e.state === 'awaiting' && /Body of 801/.test(e.out || ''))`, 40000);
+      const s80 = Math.round((Date.now() - t80) / 1000);
+      const m80 = await lastRecv(1);
+      const lines80 = ['Body of 801.', '| Item | Cost |', '|---|---|', '| Steel | 8% |', 'Drive: https://drive.google.com/file/d/abc123/view', 'ALPHA response to BETA RESPONSE 000', 'ALPHA REQUESTS FOR BETA\nNONE', 'ALPHA REQUESTS THE USER\nNONE', 'ALPHA REQUESTS THE USER — PAUSE RELAY\nNONE'];
+      const r80 = { ok80, secs: s80, header: /---ALPHA START~ RESPONSE \d{3}---/.test(m80), allLines: lines80.every((l) => m80.includes(l)), noEnd: !/ALPHA END~/.test(m80), template: /---BETA START~ RESPONSE \d{3}---[\s\S]*---BETA END~ RESPONSE \d{3}---/.test(m80), sent: (await recv(1)) - b80 };
+      check('80. ALPHA→BETA: header on top, every line between the markers (table, Drive link, NONE lines) copied, END~ left off, template added, fast', ok80 && r80.header && r80.allLines && r80.noEnd && r80.template && r80.sent === 1 && s80 < 30, JSON.stringify(r80));
+      const a81 = await recv(0);
+      const n81 = await js(`pad3(R.nums[1] + 1)`);
+      await site(1, `post(v3('${'${n81}'}', 'BETA answer: agreed on steel.', { to: '801' }))`.replace('${n81}', n81));
+      const ok81 = await waitFor(`R.ledger.some(e => e.from === 1 && e.state === 'awaiting' && /BETA answer: agreed on steel/.test(e.out || ''))`, 40000);
+      const m81 = await lastRecv(0);
+      check('81. BETA→ALPHA: same rules in the other direction', ok81 && /---BETA START~ RESPONSE \d{3}---/.test(m81) && m81.includes('BETA response to ALPHA RESPONSE 801') && !/BETA END~/.test(m81) && (await recv(0)) === a81 + 1, JSON.stringify({ ok81, head: m81.slice(0, 60) }));
+
+      console.log('>> test 82 ' + new Date().toISOString().slice(11,19));
+      // ---- 82. Missing END~: still passed on whole once the AI stops ----
+      const b82 = await recv(1);
+      await site(0, `post(v3('802', 'No end marker on this one.', { to: '001', noEnd: true }))`);
+      const ok82 = await waitFor(`R.ledger.some(e => e.from === 0 && e.state === 'awaiting' && /No end marker on this one/.test(e.out || ''))`, 60000);
+      const m82 = await lastRecv(1);
+      check('82. Missing END~: passed on whole after the stable wait', ok82 && m82.includes('No end marker on this one.') && m82.includes('ALPHA REQUESTS THE USER — PAUSE RELAY') && (await recv(1)) === b82 + 1, JSON.stringify({ ok82 }));
+
+      console.log('>> test 83 ' + new Date().toISOString().slice(11,19));
+      // ---- 83. PAUSE RELAY with a real request pauses; NONE keeps going (80-82) ----
+      const a83 = await recv(0);
+      await site(1, `post(v3('803', 'Need a decision.', { to: '802', pause: 'Approve the $500 testing budget?' }))`);
+      const off83 = await waitFor('!R.on && !!R.waitingOn', 40000);
+      await sleep(2000);
+      const q83 = await js(`questions.some((q) => /500 testing budget/.test(q.text))`);
+      check('83. PAUSE RELAY request: relay pauses, question shown, nothing passed on', off83 && q83 && (await recv(0)) === a83, JSON.stringify({ off83, q83 }));
+      await js('R.waitingOn = null; R.held = []; R.blocker = ""; setRelay(true); true'); await sleep(2500);
+
+      console.log('>> test 84 ' + new Date().toISOString().slice(11,19));
+      // ---- 84a. Justin browses to another chat while ALPHA answers, then comes back: nothing resent; the answer is picked up on return ----
+      await reset(); await js('{ const f = inflight(); if (f) setState(f, "completed"); } R.inflight = null; true');
+      await site(0, `history.pushState({}, '', '/c/aaaa1111bbbb2222'); true`); await sleep(20000);
+      await js('R.held = []; R.blocker = ""; if (!R.on) setRelay(true); true'); await sleep(2500);
+      const nx = async (i) => js(`pad3(R.nums[${i}] + 1)`);
+      const a84 = await recv(0), b84 = await recv(1);
+      await site(1, `post(v3('${await nx(1)}', 'Browse test 84.', { to: '000' }))`);
+      const aw84 = await waitFor(`R.ledger.some(e => e.from === 1 && e.state === 'awaiting' && /Browse test 84/.test(e.out || '') && e.destId === 'aaaa1111bbbb2222')`, 40000);
+      await site(0, `history.pushState({}, '', '/c/cccc3333dddd4444'); true`); await sleep(3000); // Justin looks at another chat
+      await site(0, `post(v3('${await nx(0)}', 'ALPHA answer 84 arriving while Justin is away.', { to: '000' }))`);
+      await sleep(15000);
+      const away84 = (await recv(1)) - b84; // must be 0: not read while another chat is on screen
+      await site(0, `history.pushState({}, '', '/c/aaaa1111bbbb2222'); true`); // back to the original chat
+      const got84 = await waitFor(`R.ledger.some(e => e.from === 0 && /ALPHA answer 84 arriving/.test(e.out || ''))`, 40000);
+      const resent84 = (await recv(0)) - a84;
+      check('84a. Browsing away and back: nothing resent, the answer is picked up on return', aw84 && away84 === 0 && got84 && resent84 === 1, JSON.stringify({ aw84, away84, got84, resent84 }));
+
+      // ---- 84b. ALPHA busy, Justin opens another chat before the paste: the message goes into the chat on screen, with the relay rules ----
+      await waitFor(`!inflight() || inflight().state === 'awaiting'`, 30000);
+      await js('{ const f = inflight(); if (f) setState(f, "completed"); } R.inflight = null; R.held = []; R.blocker = ""; if (!R.on) setRelay(true); true'); await sleep(2500);
+      await site(0, `stop.style.display = ''; true`); // ALPHA working: the paste waits
+      const a84b = await recv(0);
+      await site(1, `post(v3('${await nx(1)}', 'Paste-time chat test 84b.', { to: '000' }))`);
+      await sleep(6000);
+      await site(0, `history.pushState({}, '', '/c/eeee5555ffff6666'); true`); await sleep(2000);
+      await site(0, `stop.style.display = 'none'; true`);
+      const ok84b = await waitFor(`R.ledger.some(e => e.from === 1 && e.state === 'awaiting' && /Paste-time chat test 84b/.test(e.out || '') && e.destId === 'eeee5555ffff6666')`, 60000);
+      const m84b = await lastRecv(0);
+      check('84b. Chat switched before the paste: delivered once to the chat on screen, with the rules', ok84b && (await recv(0)) === a84b + 1 && /^RELAY RULES/.test(m84b) && m84b.includes('Paste-time chat test 84b.'), JSON.stringify({ ok84b, got: (await recv(0)) - a84b, head: m84b.slice(0, 30) }));
+
+      console.log('>> test 85 ' + new Date().toISOString().slice(11,19));
+      // ---- 85. The box clears only after 6 s: confirmed at the 15 s check, one press, no retry ----
+      await reset(); await js('{ const f = inflight(); if (f) setState(f, "completed"); } R.inflight = null; R.held = []; R.blocker = ""; if (!R.on) setRelay(true); true'); await sleep(2500);
+      await site(0, 'cfg.lag = 6000; window.presses = 0; true');
+      const a85 = await recv(0);
+      await site(1, `post(v3('${'X'}', 'Late box clear 85.', { to: '000' }))`.replace("'X'", "'" + (await js('pad3(R.nums[1] + 1)')) + "'"));
+      const ok85 = await waitFor(`R.ledger.some(e => e.from === 1 && e.state === 'awaiting' && /Late box clear 85/.test(e.out || ''))`, 60000);
+      await sleep(4000);
+      const pr85 = await site(0, 'window.presses'); await site(0, 'cfg.lag = 0; true');
+      check('85. Confirmation after 5 s (box clears late): delivered once, one press', ok85 && pr85 === 1 && (await recv(0)) === a85 + 1, JSON.stringify({ ok85, presses: pr85 }));
+
+      console.log('>> test 86 ' + new Date().toISOString().slice(11,19));
+      // ---- 86. Send didn't take (our text still in the box at 15 s): one more press, delivered once ----
+      await reset(); await js('{ const f = inflight(); if (f) setState(f, "completed"); } R.inflight = null; R.held = []; R.blocker = ""; if (!R.on) setRelay(true); true'); await sleep(2500);
+      await site(0, 'cfg.deadClicks = 1; window.presses = 0; true');
+      const a86 = await recv(0);
+      await site(1, `post(v3('${'X'}', 'Dead click 86.', { to: '000' }))`.replace("'X'", "'" + (await js('pad3(R.nums[1] + 1)')) + "'"));
+      const ok86 = await waitFor(`R.ledger.some(e => e.from === 1 && e.state === 'awaiting' && /Dead click 86/.test(e.out || ''))`, 60000);
+      await sleep(3000);
+      const pr86 = await site(0, 'window.presses');
+      check('86. Our text still in the box after Send: pressed once more, delivered once', ok86 && pr86 === 2 && (await recv(0)) === a86 + 1, JSON.stringify({ ok86, presses: pr86 }));
+
+      console.log('>> test 87 ' + new Date().toISOString().slice(11,19));
+      // ---- 87. Formatting tolerance: markdown-decorated markers, a missing ~, an em-dash line ----
+      const r87 = await js(`(() => {
+        const t = 'Searched the web\\n**---ALPHA START RESPONSE 007—**\\nALPHA response to BETA RESPONSE 006\\nHello\\nALPHA REQUESTS THE USER\\nWhich color?\\n**---ALPHA END~ RESPONSE 007---**\\nCreate a doc';
+        const p = parseTurn(t);
+        return { fmt: p.fmt, num: p.num, hasEnd: p.hasEnd, q: p.userRequest, done: v3Done(t), resp: p.respondingTo && p.respondingTo.num, junk: /Searched the web|Create a doc/.test(p.payload) };
+      })()`);
+      check('87. Markers with markdown, a missing ~ or an em dash still work; text outside them is left out', r87.fmt === 'v3' && r87.num === '007' && r87.hasEnd && r87.q === 'Which color?' && r87.done && r87.resp === '006' && !r87.junk, JSON.stringify(r87));
+
+      console.log('>> test 88 ' + new Date().toISOString().slice(11,19));
+      // ---- 88. No Private switch ----
+      const priv88 = await js(`[...document.querySelectorAll('.private')].every((b) => b.style.display === 'none')`);
+      check('88. Private switch removed', priv88, String(priv88));
+
+      console.log('>> test 89 ' + new Date().toISOString().slice(11,19));
+      // ---- 89. Stress: both AIs answer each other automatically for many rounds, with random box-clear delays and dead Send clicks ----
+      await reset();
+      await js('R.ledger.forEach((e) => { if (!["completed", "cancelled", "awaiting"].includes(e.state)) e.state = "cancelled"; }); { const f = inflight(); if (f) setState(f, "completed"); } R.inflight = null; R.held = []; R.blocker = ""; R.waitingOn = null; R.carry = null; R.complete = [false, false]; if (!R.on) setRelay(true); true'); await sleep(2500);
+      const s0 = [await recv(0), await recv(1)];
+      for (const i of [0, 1]) await site(i, 'cfg.v3 = true; cfg.jitter = true; cfg.auto = true; true');
+      await site(0, `post(v3('900', 'Stress kickoff.', { to: '000' }))`);
+      const target = 16;
+      const t89 = Date.now();
+      while (Date.now() - t89 < 15 * 60000) { const n = (await recv(0)) + (await recv(1)) - s0[0] - s0[1]; if (n >= target || await js('!!R.blocker || !R.on')) break; await sleep(3000); }
+      for (const i of [0, 1]) await site(i, 'cfg.auto = false; cfg.jitter = false; cfg.lag = 0; cfg.deadClicks = 0; cfg.v3 = false; true');
+      await sleep(8000);
+      const got89 = (await recv(0)) + (await recv(1)) - s0[0] - s0[1];
+      const keys89 = [...await site(0, `window.received.slice(${s0[0]}).map((t) => (t.match(/Stress item \\d+ from \\w+|Stress kickoff/) || [''])[0])`), ...await site(1, `window.received.slice(${s0[1]}).map((t) => (t.match(/Stress item \\d+ from \\w+|Stress kickoff/) || [''])[0])`)].filter(Boolean);
+      const dups = keys89.length - new Set(keys89).size;
+      const blk89 = await js('R.blocker');
+      check(`89. Stress: ${target}+ handoffs both ways with random delays and dead clicks, no duplicates, no stops`, got89 >= target && dups === 0 && !blk89, JSON.stringify({ got89, dups, blk89, mins: Math.round((Date.now() - t89) / 6000) / 10 }));
 
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);

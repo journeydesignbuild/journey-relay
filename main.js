@@ -12,6 +12,39 @@ app.userAgentFallback = app.userAgentFallback
 
 const FRAMEWORK = `RELAY RULES
 You are {ME}, working with {OTHER} (another AI) and Justin (the user).
+Your replies are copied to {OTHER}, and {OTHER}'s replies are copied to you. {OTHER} only receives the text of your reply.
+
+EVERY reply uses this exact shape. The relay gives you the filled-in version, with the right numbers, at the end of each message: copy it.
+
+---{ME} START~ RESPONSE 012---
+
+{ME} response to {OTHER} RESPONSE 011
+
+(your answer, in clean text or tables)
+
+{ME} REQUESTS FOR {OTHER}
+NONE
+
+{ME} REQUESTS THE USER
+NONE
+
+{ME} REQUESTS THE USER — PAUSE RELAY
+NONE
+
+---{ME} END~ RESPONSE 012---
+
+What goes where:
+- REQUESTS FOR {OTHER}: questions or work for {OTHER} to pick up.
+- REQUESTS THE USER: questions Justin can answer while the work continues.
+- REQUESTS THE USER — PAUSE RELAY: only when the work truly can't continue without Justin's decision or approval. The relay pauses for him.
+- Write NONE under any section that's empty. Keep all three sections in every reply.
+- Nothing after the END line.
+
+Files: share them as Google Drive links in your text. No attachments, images, downloads, canvas or artifacts: {OTHER} only receives chat text.
+Text under USER RESPONSE is Justin's answer to an earlier question. Use it.
+Don't trade "nothing to do" messages. If you're only waiting on Justin, say so under PAUSE RELAY.`;
+const OLD_FRAMEWORKS = [`RELAY RULES
+You are {ME}, working with {OTHER} (another AI) and Justin (the user).
 Your replies are copied to {OTHER}, and {OTHER}'s replies are copied to you. {OTHER} only receives the text of your reply, plus any files you share with a file block.
 
 Start EVERY reply with the two lines the relay gives you at the end of each message, copied exactly. For example:
@@ -33,8 +66,7 @@ The app saves it to Justin's Google Drive and attaches it for {OTHER}. Files {OT
 Rules:
 - Do NOT use downloads, canvas, artifacts or links to them: {OTHER} cannot see them. Use file blocks instead.
 - Text under USER RESPONSE is Justin's answer to an earlier question. Use it.
-- Don't send "nothing to do" messages back and forth. If you're only waiting on Justin, ask your USER QUESTION and mark it blocking.`;
-const OLD_FRAMEWORKS = [`RELAY RULES — follow exactly in every reply.
+- Don't send "nothing to do" messages back and forth. If you're only waiting on Justin, ask your USER QUESTION and mark it blocking.`, `RELAY RULES — follow exactly in every reply.
 You are {ME}, working with {OTHER} (another AI) and Justin (the user).
 Your replies are copied word-for-word to {OTHER}, and {OTHER}'s replies are copied to you.
 {OTHER} only receives the text of your reply, plus any files you share with a file block.

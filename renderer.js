@@ -2317,7 +2317,10 @@ async function approveSend(x, title, text) {
   return { ok: true, text };
 }
 function askApproval(title, text) {
-  return new Promise((resolve) => {
+  const prev = $('#modStatusText') ? $('#modStatusText').textContent : '';
+  modStatus('Waiting for your OK on the card above');
+  return new Promise((resolve0) => {
+    const resolve = (v) => { if (modBusy) modStatus(prev || 'Working…'); resolve0(v); };
     const box = $('#modChat');
     const empty = $('.empty', box); if (empty) empty.remove();
     const d = document.createElement('div');
@@ -2447,6 +2450,13 @@ async function autoModerate(i, p) {
   return moderatorSend(msg, { auto: true });
 }
 const modQueue = [];
+// Small spinner + one-line status under the moderator chat while it works
+const TOOL_DOING = { run_doctor: 'Running the Doctor', update_questions: 'Updating questions', read_sent: 'Reading what was sent', preapprove: 'Setting a pre-approval', answer_questions: 'Recording your answer', relay_control: 'Changing the relay', relay_latest: 'Passing on the latest reply', delivery_status: 'Checking deliveries', resolve_delivery: 'Resolving a delivery', check_panes: 'Checking both AIs', read_pane: 'Reading a chat', send_to_pane: 'Sending a message', set_options: 'Updating options' };
+function modStatus(t) {
+  const el = $('#modStatus'); if (!el) return;
+  el.classList.toggle('hidden', !t);
+  if (t) $('#modStatusText').textContent = t;
+}
 async function moderatorSend(text, opts = {}) {
   if (!text.trim()) return;
   if (modBusy) {
@@ -2459,10 +2469,12 @@ async function moderatorSend(text, opts = {}) {
   }
   if (!settings.apiKey) { modMsg('err', 'Add an Anthropic API key in ⚙ Settings to use the moderator.'); return; }
   modBusy = true;
+  modStatus(opts.auto ? 'Checking pre-approvals…' : 'Thinking…');
   if (opts.auto) modMsg('tool', 'Checking your pre-approvals'); else if (!opts.queued) modMsg('you', opts.fromRemote ? 'From phone: ' + text : text);
   modHistory.push({ role: 'user', content: text });
   try {
     for (let step = 0; step < 10; step++) {
+      if (step) modStatus('Thinking…');
       const res = await window.api.call({ model: settings.modModel, max_tokens: 1500, system: modSystem(), tools: MOD_TOOLS, messages: trimmedHistory() });
       if (res.error) { recordError('Moderator API: ' + res.error); modMsg('err', res.error); cleanHistory(); return; }
       const data = res.data;
@@ -2474,6 +2486,8 @@ async function moderatorSend(text, opts = {}) {
       const results = [];
       for (const u of uses) {
         modMsg('tool', TOOL_LABEL[u.name] === 'Relay' ? `Relay: ${u.input.action}` : (TOOL_LABEL[u.name] || u.name));
+        const tgt = u.input && Number.isFinite(+u.input.pane) && u.input.pane !== '' && u.input.pane != null ? ` → ${label(+u.input.pane)}` : u.input && u.input.action ? `: ${u.input.action}` : '';
+        modStatus(`${TOOL_DOING[u.name] || u.name}${tgt}…`);
         let out;
         try { out = await runTool(u.name, u.input || {}); } catch (e) { out = { error: e.message }; }
         results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify(out).slice(0, 12000) });
@@ -2484,6 +2498,7 @@ async function moderatorSend(text, opts = {}) {
     modMsg('err', e.message); cleanHistory();
   } finally {
     modBusy = false;
+    modStatus('');
     if (modQueue.length) { const next = modQueue.splice(0).join('\n\n'); setTimeout(() => moderatorSend(next, { queued: true }), 50); }
   }
 }

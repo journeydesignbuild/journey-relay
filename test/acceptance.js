@@ -35,6 +35,9 @@ module.exports = (win, app) => {
       await js('setRelay(true); true');
       await sleep(2500);
 
+      // ---- 0. Moderator spinner and one-line status ----
+      const r0 = await js(`(() => { modStatus('Checking both AIs…'); const el = document.querySelector('#modStatus'); const on = !el.classList.contains('hidden') && getComputedStyle(el).display !== 'none' && el.textContent.includes('Checking both AIs'); const spins = getComputedStyle(el.querySelector('.spin')).animationName === 'modspin'; modStatus(''); return { on, spins, off: el.classList.contains('hidden') }; })()`);
+      check('0. Moderator shows a spinner and a one-line status while working, hidden when done', r0.on && r0.spins && r0.off, JSON.stringify(r0));
       console.log('>> test 1 ' + new Date().toISOString().slice(11,19));
 
       // ---- 1. Deliver one message once ----

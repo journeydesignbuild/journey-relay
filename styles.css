@@ -275,3 +275,10 @@ dialog h3 { margin: 0; }
 .drow.ok .dtx { color: #8E949E; }
 .pane-bar button.private { height: 24px; padding: 0 8px; font-size: 12px; }
 .pane-bar button.private.on { background: #F8761A; color: #121417; border-color: #F8761A; font-weight: 600; }
+
+/* Moderator working indicator */
+.mod-status { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; color: #A7ADB6; border-top: 1px solid #2A2D33; white-space: nowrap; overflow: hidden; }
+.mod-status.hidden { display: none; }
+.mod-status #modStatusText { overflow: hidden; text-overflow: ellipsis; }
+.mod-status .spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid #3A3E45; border-top-color: #E8833A; animation: modspin .8s linear infinite; }
+@keyframes modspin { to { transform: rotate(360deg); } }

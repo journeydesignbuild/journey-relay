@@ -78,6 +78,12 @@
         <div class="row tight">
           <select id="sessionSel" aria-label="Session" style="flex:1;min-width:0"><option value="">New session</option></select>
           <button id="renameBtn" class="icon" title="Rename this session" aria-label="Rename session">✎</button>
+          <button id="deleteBtn" class="icon" title="Delete this session" aria-label="Delete session">🗑</button>
+        </div>
+        <div id="deleteRow" class="row tight hidden">
+          <span id="deleteAsk" style="flex:1;min-width:0;font-size:12px">Delete this session?</span>
+          <button id="deleteYes" class="mini danger">Delete</button>
+          <button id="deleteNo" class="mini">Cancel</button>
         </div>
         <div id="renameRow" class="row tight hidden">
           <input id="renameInput" aria-label="Session name" placeholder="Session name" style="flex:1;min-width:0" />

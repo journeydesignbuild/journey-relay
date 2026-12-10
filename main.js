@@ -523,6 +523,19 @@ ipcMain.handle('sessions:list', () => [...sessionFiles().values()].map(({ j }) =
   id: j.id, created: j.created, updated: j.updated, title: String(j.title || j.task || '').slice(0, 90), task: String(j.task || '').slice(0, 90),
   activeOn: j.activeOn || null
 })).sort((a, b) => String(b.updated).localeCompare(String(a.updated))));
+// Delete a session: its file is moved into a _deleted folder next to it (on Drive and on this computer), so it's
+// gone from the list but can still be recovered by hand.
+ipcMain.handle('sessions:delete', (_e, id) => {
+  const sid = safeId(id); if (!sid) return { ok: false, error: 'no session' };
+  let moved = 0; const errors = [];
+  for (const dir of [localSessionsDir(), driveSessionsDir()].filter(Boolean)) {
+    const f = path.join(dir, sid + '.json');
+    if (!fs.existsSync(f)) continue;
+    try { const bin = path.join(dir, '_deleted'); fs.mkdirSync(bin, { recursive: true }); fs.renameSync(f, path.join(bin, sid + '.json')); moved++; }
+    catch (e) { errors.push(e.code || e.message); }
+  }
+  return errors.length ? { ok: false, moved, error: errors.join('; ') } : { ok: true, moved };
+});
 ipcMain.handle('sessions:load', (_e, id) => { const hit = sessionFiles().get(safeId(id)); return hit ? hit.j : null; });
 ipcMain.handle('sessions:save', (_e, obj) => {
   if (!obj || !safeId(obj.id)) return false;

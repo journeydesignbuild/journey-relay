@@ -1074,6 +1074,7 @@ function refreshPendingNote() {}
 function hidePending() {}
 
 function setRelay(on, why) {
+  setTimeout(renderWorkLine, 0);
   if (on === R.on) { updateControls(); return; }
   R.on = on;
   if (on) {
@@ -1216,6 +1217,7 @@ async function readPane(i) {
 }
 function block(why) {
   R.blocker = why;
+  setTimeout(renderWorkLine, 0);
   if (R.on) setRelay(false, `Paused: ${why}`);
   else note(`Paused: ${why}`, true);
   refreshDelivery();
@@ -1770,6 +1772,7 @@ function refreshDelivery() {
 // "Safe to type" vs "Busy" + the live STATUS.md in Drive
 const isBusy = () => R.busy || working[0] || working[1] || (!!inflight() && inflight().state === 'queued' && !R.blocker);
 function refreshBusy() {
+  setTimeout(renderWorkLine, 0);
   const el = $('#busyLine');
   if (!el) return;
   const b = isBusy();
@@ -1950,6 +1953,7 @@ function setPhase(t) {
   const changed = R.phase !== t;
   R.phase = t;
   if (changed) setTimeout(refreshBusy, 0);
+  if (changed) setTimeout(renderWorkLine, 0);
   const el = $('#phase');
   el.textContent = R.on ? t : 'Off';
   el.className = 'phase ' + (R.on ? 'live' : 'idle');
@@ -2317,7 +2321,7 @@ async function approveSend(x, title, text) {
   return { ok: true, text };
 }
 function askApproval(title, text) {
-  const prev = $('#modStatusText') ? $('#modStatusText').textContent : '';
+  const prev = modDoing;
   modStatus('Waiting for your OK on the card above');
   return new Promise((resolve0) => {
     const resolve = (v) => { if (modBusy) modStatus(prev || 'Working…'); resolve0(v); };
@@ -2452,8 +2456,17 @@ async function autoModerate(i, p) {
 const modQueue = [];
 // Small spinner + one-line status under the moderator chat while it works
 const TOOL_DOING = { run_doctor: 'Running the Doctor', update_questions: 'Updating questions', read_sent: 'Reading what was sent', preapprove: 'Setting a pre-approval', answer_questions: 'Recording your answer', relay_control: 'Changing the relay', relay_latest: 'Passing on the latest reply', delivery_status: 'Checking deliveries', resolve_delivery: 'Resolving a delivery', check_panes: 'Checking both AIs', read_pane: 'Reading a chat', send_to_pane: 'Sending a message', set_options: 'Updating options' };
-function modStatus(t) {
+// One line for both: what the moderator is doing, or else what the relay itself is doing
+let modDoing = '';
+function modStatus(t) { modDoing = t || ''; renderWorkLine(); }
+function renderWorkLine() {
   const el = $('#modStatus'); if (!el) return;
+  let t = modDoing ? `Moderator: ${modDoing}` : '';
+  if (!t) {
+    const fl = inflight();
+    const active = R.busy || !!R.carry || (fl && ['queued', 'uncertain'].includes(fl.state));
+    if (active || (R.on && !R.blocker)) t = `Relay: ${R.phase || 'working'}`;
+  }
   el.classList.toggle('hidden', !t);
   if (t) $('#modStatusText').textContent = t;
 }
@@ -2849,6 +2862,21 @@ function exportTranscript() {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
+// Delete the open session (pick it in the list first), then start a fresh one
+async function deleteCurrentSession() {
+  $('#deleteRow').classList.add('hidden');
+  if (!session) return;
+  if (R.busy) { note('Wait a moment: the relay is sending.', true); return; }
+  const id = session.id, name = sessionTitle();
+  if (R.on) setRelay(false, 'Relay off: session deleted.');
+  clearTimeout(saveTimer);
+  session = null; // nothing re-saves the deleted session
+  const r = await window.api.deleteSession(id);
+  newSession();
+  if (r && r.ok) note(`Deleted "${short(name, 50)}".`);
+  else note(`Couldn't fully delete "${short(name, 50)}" (${(r && r.error) || 'unknown error'}).`, true);
+  refreshSessionList();
+}
 function newSession() {
   if (R.busy) { note('Wait a moment: the relay is sending.', true); return; }
   session = null; chatLog.length = 0; $('#task').value = '';
@@ -3051,6 +3079,13 @@ async function init() {
   // Rename the current session
   const showRename = (on) => { $('#renameRow').classList.toggle('hidden', !on); if (on) { $('#renameInput').value = session ? sessionTitle() : (R.task || ''); $('#renameInput').focus(); $('#renameInput').select(); } };
   $('#renameBtn').onclick = () => showRename($('#renameRow').classList.contains('hidden'));
+  $('#deleteBtn').onclick = () => {
+    if (!session) { note('This session has nothing saved yet, so there is nothing to delete.', true); return; }
+    $('#deleteAsk').textContent = `Delete "${short(sessionTitle(), 40)}"? It disappears from the list on both computers.`;
+    $('#deleteRow').classList.remove('hidden');
+  };
+  $('#deleteNo').onclick = () => $('#deleteRow').classList.add('hidden');
+  $('#deleteYes').onclick = () => deleteCurrentSession();
   $('#renameCancel').onclick = () => showRename(false);
   const doRename = async () => {
     const name = $('#renameInput').value.trim();

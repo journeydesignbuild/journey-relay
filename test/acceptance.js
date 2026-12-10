@@ -36,8 +36,8 @@ module.exports = (win, app) => {
       await sleep(2500);
 
       // ---- 0. Moderator spinner and one-line status ----
-      const r0 = await js(`(() => { modStatus('Checking both AIs…'); const el = document.querySelector('#modStatus'); const on = !el.classList.contains('hidden') && getComputedStyle(el).display !== 'none' && el.textContent.includes('Checking both AIs'); const spins = getComputedStyle(el.querySelector('.spin')).animationName === 'modspin'; modStatus(''); return { on, spins, off: el.classList.contains('hidden') }; })()`);
-      check('0. Moderator shows a spinner and a one-line status while working, hidden when done', r0.on && r0.spins && r0.off, JSON.stringify(r0));
+      const r0 = await js(`(() => { modStatus('Checking both AIs…'); const el = document.querySelector('#modStatus'); const on = !el.classList.contains('hidden') && getComputedStyle(el).display !== 'none' && el.textContent.includes('Checking both AIs'); const spins = getComputedStyle(el.querySelector('.spin')).animationName === 'modspin'; modStatus(''); const wasOn = R.on; R.on = false; R.busy = false; renderWorkLine(); const off = el.classList.contains('hidden'); R.busy = true; setPhase('Sending to AI 2'); renderWorkLine(); const app = !el.classList.contains('hidden') && /Relay: Sending to AI 2/.test(el.textContent); R.busy = false; R.on = wasOn; renderWorkLine(); return { on, spins, off, app }; })()`);
+      check('0. Spinner + one-line status for the moderator and for the relay itself, hidden when idle', r0.on && r0.spins && r0.off && r0.app, JSON.stringify(r0));
       console.log('>> test 1 ' + new Date().toISOString().slice(11,19));
 
       // ---- 1. Deliver one message once ----
@@ -910,6 +910,17 @@ module.exports = (win, app) => {
       await site(0, `cfg.ghost = ''; document.querySelectorAll('.ghost').forEach((g) => g.remove()); true`);
       check('90. Grey suggestion in the box: typed over, one press, delivered once, no stop', ok90 && pr90 === 1 && !blk90 && ghostBack && (await recv(0)) === a90 + 1, JSON.stringify({ ok90, presses: pr90, blk90, ghostBack }));
 
+      // ---- 0b. Delete a session: gone from the list, moved to _deleted, a fresh session starts ----
+      const r0b = await js(`(async () => {
+        const wasOn = R.on; R.task = 'Session to delete'; await saveNow(); const id = session && session.id;
+        const before = (await window.api.listSessions()).some((x) => x.id === id);
+        document.querySelector('#deleteBtn').click(); const asked = !document.querySelector('#deleteRow').classList.contains('hidden');
+        await deleteCurrentSession(); await sleep(1500);
+        const after = (await window.api.listSessions()).some((x) => x.id === id);
+        if (wasOn) setRelay(true);
+        return { id: !!id, before, asked, after, fresh: !session || session.id !== id };
+      })()`);
+      check('0b. Delete session: asks first, gone from the list, a new session starts', r0b.id && r0b.before && r0b.asked && !r0b.after && r0b.fresh, JSON.stringify(r0b));
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);
       console.log('Ledger states: ' + states);

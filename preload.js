@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('api', {
   listSessions: () => ipcRenderer.invoke('sessions:list'),
   loadSession: (id) => ipcRenderer.invoke('sessions:load', id),
   saveSession: (o) => ipcRenderer.invoke('sessions:save', o),
+  deleteSession: (id) => ipcRenderer.invoke('sessions:delete', id),
   newWindow: () => ipcRenderer.invoke('window:new'),
   hostFocus: () => ipcRenderer.invoke('host:focus'),
   driveSet: (folder) => ipcRenderer.invoke('drive:set', folder),

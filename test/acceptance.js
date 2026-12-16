@@ -38,6 +38,19 @@ module.exports = (win, app) => {
       // ---- 0. Moderator spinner and one-line status ----
       const r0 = await js(`(() => { modStatus('Checking both AIs…'); const el = document.querySelector('#modStatus'); const on = !el.classList.contains('hidden') && getComputedStyle(el).display !== 'none' && el.textContent.includes('Checking both AIs'); const spins = getComputedStyle(el.querySelector('.spin')).animationName === 'modspin'; modStatus(''); const wasOn = R.on; R.on = false; R.busy = false; renderWorkLine(); const off = el.classList.contains('hidden'); R.busy = true; setPhase('Sending to AI 2'); renderWorkLine(); const app = !el.classList.contains('hidden') && /Relay: Sending to AI 2/.test(el.textContent); R.busy = false; R.on = wasOn; renderWorkLine(); return { on, spins, off, app }; })()`);
       check('0. Spinner + one-line status for the moderator and for the relay itself, hidden when idle', r0.on && r0.spins && r0.off && r0.app, JSON.stringify(r0));
+      console.log('>> test 0c ' + new Date().toISOString().slice(11,19));
+      // ---- 91. A document panel (also an editable area) open after the chat box: the relay still types into the chat box ----
+      
+      await js('R.ledger.forEach((e) => { if (!["completed", "cancelled", "awaiting"].includes(e.state)) e.state = "cancelled"; }); { const f = inflight(); if (f) setState(f, "completed"); } R.inflight = null; R.held = []; R.blocker = ""; R.waitingOn = null; R.carry = null; settings.adapters["localhost:8002"].input = "#box, div[contenteditable=\\"true\\"]"; if (!R.on) setRelay(true); true'); await sleep(2500);
+      await site(1, `const d = document.createElement('div'); d.id = 'docpanel'; d.setAttribute('contenteditable', 'true'); d.textContent = 'Draft v2 settlement document'; document.body.appendChild(d); true`);
+      const b91 = await recv(1);
+      await site(0, `post(v3('${await js('pad3(R.nums[0] + 1)')}', 'Doc panel test 91.', { to: '000' }))`);
+      const ok91 = await waitFor(`R.ledger.some(e => e.from === 0 && e.state === 'awaiting' && /Doc panel test 91/.test(e.out || ''))`, 60000);
+      const doc91 = await site(1, `document.getElementById('docpanel').textContent`);
+      await site(1, `document.getElementById('docpanel').remove(); true`);
+      await js('settings.adapters["localhost:8002"].input = "#box"; true');
+      check('0c. Editable document panel on the page: message typed into the chat box, panel untouched', ok91 && (await recv(1)) === b91 + 1 && doc91 === 'Draft v2 settlement document', JSON.stringify({ ok91, got: (await recv(1)) - b91, doc91 }));
+
       console.log('>> test 1 ' + new Date().toISOString().slice(11,19));
 
       // ---- 1. Deliver one message once ----

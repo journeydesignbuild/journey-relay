@@ -164,7 +164,7 @@ function pgRead(sel, busySel, userSel) {
 function pgFocusInput(sel, clear) {
   const vis = (e) => e.getClientRects().length > 0;
   let els;
-  try { els = [...document.querySelectorAll(sel)].filter(vis); } catch (e) { return { ok: false, error: 'bad input selector' }; }
+  try { els = ((s0) => { const v = (e) => e.getClientRects().length > 0; for (const s of String(s0).split(',')) { try { const m = [...document.querySelectorAll(s.trim())].filter(v); if (m.length) return m; } catch (e) {} } try { return [...document.querySelectorAll(s0)].filter(v); } catch (e) { return []; } })(sel); } catch (e) { return { ok: false, error: 'bad input selector' }; }
   let el = els[els.length - 1];
   if (!el) return { ok: false, error: 'input box not found on the page' };
   if (!/^(TEXTAREA|INPUT)$/.test(el.tagName) && !el.isContentEditable) {
@@ -205,7 +205,7 @@ function pgInputText(sel) {
   };
 
   let els;
-  try { els = [...document.querySelectorAll(sel)].filter(vis); } catch (e) { return ''; }
+  try { els = ((s0) => { const v = (e) => e.getClientRects().length > 0; for (const s of String(s0).split(',')) { try { const m = [...document.querySelectorAll(s.trim())].filter(v); if (m.length) return m; } catch (e) {} } try { return [...document.querySelectorAll(s0)].filter(v); } catch (e) { return []; } })(sel); } catch (e) { return ''; }
   let el = els[els.length - 1];
   if (!el) return '';
   if (!/^(TEXTAREA|INPUT)$/.test(el.tagName) && !el.isContentEditable) {
@@ -218,7 +218,7 @@ function pgInputText(sel) {
 function pgComposer(sel, msgSel) {
   const vis = (e) => e.getClientRects().length > 0;
   let els;
-  try { els = [...document.querySelectorAll(sel)].filter(vis); } catch (e) { return { text: '', chips: 0 }; }
+  try { els = ((s0) => { const v = (e) => e.getClientRects().length > 0; for (const s of String(s0).split(',')) { try { const m = [...document.querySelectorAll(s.trim())].filter(v); if (m.length) return m; } catch (e) {} } try { return [...document.querySelectorAll(s0)].filter(v); } catch (e) { return []; } })(sel); } catch (e) { return { text: '', chips: 0 }; }
   let el = els[els.length - 1];
   if (!el) return { text: '', chips: 0, found: false };
   if (!/^(TEXTAREA|INPUT)$/.test(el.tagName) && !el.isContentEditable) { const inner = el.querySelector('textarea, [contenteditable="true"]'); if (inner) el = inner; }
@@ -238,7 +238,7 @@ function pgComposer(sel, msgSel) {
 // Remove whatever attachments sit in the input box (Justin's rule: the relay clears the box before it pastes)
 function pgClearChips(sel, msgSel) {
   const vis = (e) => e.getClientRects().length > 0;
-  let el = null; try { el = [...document.querySelectorAll(sel)].filter(vis).pop(); } catch (e) {}
+  let el = null; try { el = ((s0) => { const v = (e) => e.getClientRects().length > 0; for (const s of String(s0).split(',')) { try { const m = [...document.querySelectorAll(s.trim())].filter(v); if (m.length) return m; } catch (e) {} } try { return [...document.querySelectorAll(s0)].filter(v); } catch (e) { return []; } })(sel).pop(); } catch (e) {}
   if (!el) return 0;
   const MSG = '[data-message-author-role], [data-message-id], [data-testid="user-message"], [data-testid*="conversation-turn"], .font-claude-message, .font-claude-response, .user, .bot' + (msgSel ? ', ' + msgSel : '');
   const hasMsg = (n) => { try { return !!n.querySelector(MSG); } catch (e) { return false; } };
@@ -254,7 +254,7 @@ function pgClearChips(sel, msgSel) {
 }
 function pgTypeFallback(sel, text) {
   const vis = (e) => e.getClientRects().length > 0;
-  let el = [...document.querySelectorAll(sel)].filter(vis).pop();
+  let el = ((s0) => { const v = (e) => e.getClientRects().length > 0; for (const s of String(s0).split(',')) { try { const m = [...document.querySelectorAll(s.trim())].filter(v); if (m.length) return m; } catch (e) {} } try { return [...document.querySelectorAll(s0)].filter(v); } catch (e) { return []; } })(sel).pop();
   if (!el) return false;
   if (!/^(TEXTAREA|INPUT)$/.test(el.tagName) && !el.isContentEditable) {
     const inner = el.querySelector('textarea, [contenteditable="true"]');
@@ -273,7 +273,7 @@ function pgTypeFallback(sel, text) {
 function pgPaste(sel, text, requireEmpty) {
   const vis = (e) => e.getClientRects().length > 0;
   let el;
-  try { el = [...document.querySelectorAll(sel)].filter(vis).pop(); } catch (e) { return { ok: false }; }
+  try { el = ((s0) => { const v = (e) => e.getClientRects().length > 0; for (const s of String(s0).split(',')) { try { const m = [...document.querySelectorAll(s.trim())].filter(v); if (m.length) return m; } catch (e) {} } try { return [...document.querySelectorAll(s0)].filter(v); } catch (e) { return []; } })(sel).pop(); } catch (e) { return { ok: false }; }
   if (!el) return { ok: false };
   if (!/^(TEXTAREA|INPUT)$/.test(el.tagName) && !el.isContentEditable) {
     const inner = el.querySelector('textarea, [contenteditable="true"]');
@@ -371,7 +371,7 @@ function pgPermClick(label) { // runs inside the chat page: must stand alone
 function pgSig() { const m = document.querySelector('main') || document.body; return (m.textContent || '').length; }
 function pgKeyEnter(sel) {
   const vis = (e) => e.getClientRects().length > 0;
-  let el; try { el = [...document.querySelectorAll(sel)].filter(vis).pop(); } catch (e) { return false; }
+  let el; try { el = ((s0) => { const v = (e) => e.getClientRects().length > 0; for (const s of String(s0).split(',')) { try { const m = [...document.querySelectorAll(s.trim())].filter(v); if (m.length) return m; } catch (e) {} } try { return [...document.querySelectorAll(s0)].filter(v); } catch (e) { return []; } })(sel).pop(); } catch (e) { return false; }
   if (!el) return false;
   if (!/^(TEXTAREA|INPUT)$/.test(el.tagName) && !el.isContentEditable) { const inner = el.querySelector('textarea, [contenteditable="true"]'); if (inner) el = inner; }
   el.focus();
@@ -393,7 +393,7 @@ function pgSendIfExact(inSel, sendSel, want, wantNames, msgSel, noClick) {
   };
 
   let el;
-  try { el = [...document.querySelectorAll(inSel)].filter(vis).pop(); } catch (e) { return 'mismatch'; }
+  try { el = ((s0) => { const v = (e) => e.getClientRects().length > 0; for (const s of String(s0).split(',')) { try { const m = [...document.querySelectorAll(s.trim())].filter(v); if (m.length) return m; } catch (e) {} } try { return [...document.querySelectorAll(s0)].filter(v); } catch (e) { return []; } })(inSel).pop(); } catch (e) { return 'mismatch'; }
   if (!el) return 'mismatch';
   if (!/^(TEXTAREA|INPUT)$/.test(el.tagName) && !el.isContentEditable) { const inner = el.querySelector('textarea, [contenteditable="true"]'); if (inner) el = inner; }
   const raw = boxText(el);

@@ -1012,6 +1012,41 @@ module.exports = (win, app) => {
       check('97. Blank box in a different chat after a send: not delivered, no resend, watchdog asks; judged when Justin is back', st97 !== 'awaiting' && d97.action === 'ask' && /isn't on screen/.test(d97.why) && back97 && (await recv(1)) === b97, JSON.stringify({ st97, d97, back97, got: (await recv(1)) - b97 }));
       await js('{ const f = inflight(); if (f) setState(f, "cancelled"); } R.inflight = null; R.blocker = ""; true');
 
+      console.log('>> test 98 ' + new Date().toISOString().slice(11,19));
+      // ---- 98. The save right before pressing Send fails: nothing is pressed, the attempt is not recorded as started ----
+      await clean();
+      await site(1, 'window.presses = 0; true');
+      const b98 = await recv(1);
+      await js(`window.__jpBeforePaste = async (i) => { if (i === 1) { window.__jpFailSave = true; window.__jpBeforePaste = null; } }; true`);
+      await site(0, `post(v3('${await js('pad3(R.nums[0] + 1)')}', 'Pre-press save test 98.', { to: '000' }))`);
+      const blk98 = await waitFor(`/right before pressing Send/.test(R.blocker || '') || chatLog.some((m) => /right before pressing Send/.test(m.text))`, 40000);
+      const e98 = await js(`(() => { const e = R.ledger.filter((x) => /Pre-press save test 98/.test(x.out || '')).pop() || {}; return { state: e.state, pressed: !!e.pressedAt }; })()`);
+      const got98 = (await recv(1)) - b98;
+      await js('window.__jpFailSave = false; true'); await sleep(4000);
+      check('98. Save fails right before Send: nothing pressed, attempt not marked as started', blk98 && got98 === 0 && !e98.pressed && e98.state === 'captured', JSON.stringify({ blk98, got98, ...e98 }));
+
+      console.log('>> test 99 ' + new Date().toISOString().slice(11,19));
+      // ---- 99. Level D only when the chat is readable and nothing newer appeared since the send ----
+      const r99 = await js(`(() => { const f = (o) => wdDecide({ kind: 'stop', fl: Object.assign({ id: 'z', state: 'uncertain', onScreen: true, box: { empty: false, ours: true, full: true }, busy: false, pressed: true, attempts: 1, ageSec: 30, readable: true, newer: false }, o) }); return { ok: f({}).action, newer: f({ newer: true }).action, unreadable: f({ readable: false }).action, busy: f({ busy: true }).action, noRetry: f({ attempts: 2 }).action, early: f({ ageSec: 5 }).action }; })()`);
+      check('99. D retry only if readable, idle, nothing newer, 15 s passed, retry left', r99.ok === 'press' && r99.newer === 'ask' && r99.unreadable === 'ask' && r99.busy === 'ask' && r99.noRetry === 'ask' && r99.early === 'ask', JSON.stringify(r99));
+
+      console.log('>> test 100 ' + new Date().toISOString().slice(11,19));
+      // ---- 100. A pending watchdog run does nothing after Justin stops the relay, or after the delivery changes ----
+      await clean();
+      const b100 = await recv(1);
+      await js(mkE('w100a'));
+      await js(`watchdog('stop', 'test pending 100a'); R.manualOff = true; setRelay(false); true`);
+      await sleep(5000);
+      const a100 = { got: (await recv(1)) - b100, logged: await js(`R.wd.log.length`), state: await js(`(R.ledger.find((x) => x.id === 'w100a') || {}).state`) };
+      await js(`R.manualOff = false; { const f = inflight(); if (f) setState(f, 'cancelled'); } R.inflight = null; true`);
+      await js(mkE('w100b'));
+      await js(`watchdog('stop', 'test pending 100b'); { const f = inflight(); setState(f, 'cancelled'); } R.inflight = null; true`);
+      await js(mkE('w100c', "{ state: 'cancelled' }"));
+      await sleep(5000);
+      const c100 = { got: (await recv(1)) - b100, logged: await js(`R.wd.log.length`) };
+      check('100. Pending watchdog run: no action after a manual stop or a delivery change', a100.got === 0 && a100.logged === 0 && a100.state === 'captured' && c100.got === 0 && c100.logged === 0, JSON.stringify({ a100, c100 }));
+      await js(`R.inflight = null; R.blocker = ''; if (!R.on) setRelay(true); true`);
+
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);
       console.log('Ledger states: ' + states);

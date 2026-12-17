@@ -778,6 +778,7 @@ function noteBoxMismatch(i, box, text) {
   const show = (x) => JSON.stringify(x.slice(Math.max(0, k - 50), k + 60));
   lastBoxMismatch = `${new Date().toLocaleTimeString()} ${label(i)}: message ${A.length} chars, box ${B.length} chars, first difference at ${k}\n    message: ${show(A)}\n    box:     ${show(B)}`;
 }
+class SaveFailed extends Error { constructor() { super('The delivery record could not be saved before pressing Send, so nothing was pressed.'); } }
 class BoxNotEmpty extends Error { constructor(i) { super(`${label(i)}'s input box has an attachment I didn't add (or couldn't be cleared), so nothing was typed into it.`); } }
 // Text as the input box shows it, allowing only known editor changes: line endings and blank lines, non-breaking
 // spaces, runs of spaces, and list markers an editor may turn into bullets. Every other character must match.
@@ -837,7 +838,7 @@ async function typeAndSend(p, text, sendTries = 5, dest = '', single = false, fi
   let clicked = false;
   if (fileNames.length) sendTries = Math.max(sendTries, 40); // uploads can keep Send disabled for a while
   const msgSel = [a.reply, a.user].filter(Boolean).join(', ');
-  if (R.beforePress) { const f = R.beforePress; R.beforePress = null; await f(); } // the ledger records "Send started" first
+  if (R.beforePress) { const f = R.beforePress; R.beforePress = null; if ((await f()) === false) throw new SaveFailed(); } // the ledger records "Send started" first; no record, no press
   // The check of the box and the click happen in one page action: nothing can change in between
   if (a.send) for (let k = 0; k < sendTries && !clicked; k++) {
     sameChat(true);
@@ -1360,6 +1361,7 @@ async function tickOnce() {
   // 1c) The box cleared but the AI never started (site error, usage limit…): tell Justin once
   if (fl && fl.state === 'awaiting' && !fl.noStartNoted && destState(fl.to, fl.destId) === 'same' && Date.now() - new Date(fl.awaitingAt || fl.queuedAt).getTime() > 300000 && (lastWorkAt[fl.to] || 0) < new Date(fl.awaitingAt || fl.queuedAt).getTime()) {
     fl.noStartNoted = true;
+    if (fl.evidence !== 'A' && (await sentVisible(fl))) fl.evidence = 'A'; // fresh look at the original chat first
     if (fl.evidence !== 'A') fl.evidence = 'C';
     watchdog('noreply', `${label(fl.to)} hasn't started answering ${label(fl.from)} RESPONSE ${fl.num || '?'} in 5 minutes`);
   }
@@ -1557,11 +1559,17 @@ async function submit(e) {
   e.attempts++;
   R.chipped[e.to] = false;
   await bindToScreen(e);
-  R.beforePress = async () => { e.pressedAt = nowIso(); await saveNow(); };
+  const pressGate = async () => { e.pressedAt = nowIso(); const ok = await saveNow(); if (!ok || ok === 'local' || (ok === 'computer' && session && session.driveBacked)) { delete e.pressedAt; return false; } return true; };
+  R.beforePress = pressGate;
   try {
     if (movedFrom(e.to, e.destId) || R.private[e.to]) throw new DestChanged(e.to);
     await sendOnly(e.to, e.out, e.files || [], undefined, e.destId);
   } catch (err) {
+    if (err instanceof SaveFailed) {
+      e.attempts--; await setState(e, 'captured'); // the record of the press couldn't be saved, so Send was never pressed
+      block(`couldn't save the delivery record right before pressing Send, so ${label(e.from)} RESPONSE ${e.num || '?'} was NOT sent to ${label(e.to)} (it may be sitting in the box). Check Google Drive, then tell the moderator "resend".`);
+      return;
+    }
     if (err instanceof PartialPaste || err instanceof BoxNotEmpty) {
       e.attempts--; await setState(e, 'captured'); // nothing was pressed; the full message is kept
       block(err instanceof BoxNotEmpty
@@ -1572,7 +1580,7 @@ async function submit(e) {
     if (!(err instanceof DestChanged)) throw err;
     await destinationMoved(e, err.pasted, err.maybeSent);
     return;
-  }
+  } finally { if (R.beforePress === pressGate) R.beforePress = null; } // the hook belongs to this attempt only
   if (R.chipped[e.to]) e.chipped = true;
   e.pressedAt = e.pressedAt || nowIso();
   await afterPress(e, await verifySubmitted(e));
@@ -1633,15 +1641,17 @@ async function retryOnce(e, kind) {
   if (kind === 'chip') { block(retryBlock(e, 'chip', what)); return; }
   const c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', ')).catch(() => null);
   try {
-    if (kind === 'resend' && c && c.found && !stillOurs(c.text, e.out)) { note(`Sending ${label(e.from)} RESPONSE ${e.num || '?'} to ${label(e.to)} again.`); R.beforePress = async () => { e.pressedAt = nowIso(); await saveNow(); }; await typeAndSend(p, e.out, 1, e.destId, true); }
+    if (kind === 'resend' && c && c.found && !stillOurs(c.text, e.out)) { note(`Sending ${label(e.from)} RESPONSE ${e.num || '?'} to ${label(e.to)} again.`); const g = async () => { e.pressedAt = nowIso(); return !!(await saveNow()); }; R.beforePress = g; try { await typeAndSend(p, e.out, 1, e.destId, true); } finally { if (R.beforePress === g) R.beforePress = null; } }
     else {
       if (!(c && (!e.fileCount || !c.chips) && boxHasAll(c.text, e.out))) { block(retryBlock(e, 'box', what)); return; }
       note(`${label(e.from)} RESPONSE ${e.num || '?'} was still in ${label(e.to)}'s box after Send. Pressing Send once more.`);
-      e.evidence = 'D'; e.pressedAt = nowIso(); await saveNow();
+      e.evidence = 'D'; e.pressedAt = nowIso();
+      if (!(await saveNow())) { block(`couldn't save the delivery record before pressing Send again, so nothing was pressed in ${label(e.to)}. Tell the moderator "resend" once Drive is reachable.`); return; }
       await pressOnce(p, e.destId, boxCanon(e.out));
     }
   } catch (err) {
     if (err instanceof DestChanged) { carryTo(e); return; }
+    if (err instanceof SaveFailed) { block(`couldn't save the delivery record before resending, so nothing was pressed in ${label(e.to)}. Tell the moderator "resend" once Drive is reachable.`); return; }
     if (err instanceof PartialPaste || err instanceof BoxNotEmpty) { block(`${label(e.to)}'s input box changed, so nothing was sent on the retry. Look at ${label(e.to)}, then tell the moderator "it arrived" or "resend".`); return; }
     throw err;
   }
@@ -1684,10 +1694,13 @@ async function markSubmitted(e) {
 // Evidence A: a new sent message in the delivery's own chat that starts like ours (best effort; B otherwise)
 async function sentVisible(e) {
   try {
+    const hdr = (String(e.out || '').match(/^---[A-Z0-9][A-Z0-9 _-]*? START~ RESPONSE \d{1,4}---/) || [''])[0];
+    if (!hdr) return false; // only a message that starts with its START~ line can be verified (first-message rules come first: stays B)
     if (destState(e.to, e.destId) !== 'same') return false;
     const r = await readPane(e.to);
+    if (destState(e.to, e.destId) !== 'same') return false; // the chat changed during the read
     if (!r || r.userCount < 0 || !e.base || !(r.userCount > e.base.userCount || norm(r.userLast) !== norm(e.base.userLast))) return false;
-    return !!boxCanon(e.out).slice(0, 60) && boxCanon(r.userLast).includes(boxCanon(e.out).slice(0, 60));
+    return String(r.userLast || '').trim().startsWith(hdr); // a new sent bubble whose first line is this exact header
   } catch (err) { return false; }
 }
 // ---------- Watchdog ----------
@@ -1699,7 +1712,8 @@ function watchdog(kind, why) {
   const fl = inflight(), key = `${kind}:${fl ? fl.id : ''}:${String(why).slice(0, 60)}`;
   if (R.wd.lastKey === key && Date.now() - (R.wd.lastAt || 0) < 60000) return; // same stop: already handled
   R.wd.lastKey = key; R.wd.lastAt = Date.now();
-  setTimeout(() => runWatchdog(kind, why).catch((e) => recordError('Watchdog: ' + e.message)), 1500);
+  const bind = { sid: session ? session.id : '', id: fl ? fl.id : '' }; // this run belongs to this session and this delivery
+  setTimeout(() => runWatchdog(kind, why, bind).catch((e) => recordError('Watchdog: ' + e.message)), 1500);
 }
 async function wdFacts(kind, why) {
   const fl = inflight();
@@ -1707,13 +1721,19 @@ async function wdFacts(kind, why) {
   if (!fl) return { ...f, fl: null };
   const p = panes[fl.to], a = adapterFor(p);
   const onScreen = destState(fl.to, fl.destId) === 'same';
-  let box = null, busy = false;
+  let box = null, busy = false, readable = false, newer = false;
   if (onScreen && a) {
     const c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', ')).catch(() => null);
     if (c && c.found) box = { empty: !norm(c.text), ours: stillOurs(c.text, fl.out), full: boxHasAll(c.text, fl.out) };
-    const r = await readPane(fl.to).catch(() => null); busy = !!(r && r.busy) || !!working[fl.to];
+    const r = await readPane(fl.to).catch(() => null);
+    if (destState(fl.to, fl.destId) !== 'same') box = null; // the chat changed during the read: nothing here is evidence
+    else if (r) {
+      busy = !!r.busy || !!working[fl.to];
+      readable = r.userCount >= 0;
+      newer = !!fl.base && ((fl.base.hash && r.key && r.key !== fl.base.hash) || (r.userCount >= 0 && fl.base.userCount >= 0 && r.userCount > fl.base.userCount + (fl.pressedAt ? 1 : 0)));
+    } else box = null; // a failed read is not "idle"
   }
-  return { ...f, fl: { id: fl.id, state: fl.state, evidence: fl.evidence || '', from: label(fl.from), to: label(fl.to), toName: aiName(fl.to), num: fl.num || '?', attempts: fl.attempts || 0, pressed: !!fl.pressedAt, ageSec: Math.round((Date.now() - new Date(fl.pressedAt || fl.queuedAt || fl.capturedAt).getTime()) / 1000), onScreen, box, busy } };
+  return { ...f, fl: { id: fl.id, state: fl.state, evidence: fl.evidence || '', from: label(fl.from), to: label(fl.to), toName: aiName(fl.to), num: fl.num || '?', attempts: fl.attempts || 0, pressed: !!fl.pressedAt, ageSec: Math.round((Date.now() - new Date(fl.pressedAt || fl.queuedAt || fl.capturedAt).getTime()) / 1000), onScreen, box, busy, readable, newer } };
 }
 // The app's recovery rules. Returns { action: 'press' | 'send' | 'ask' | 'none', why }
 function wdDecide(f) {
@@ -1726,22 +1746,35 @@ function wdDecide(f) {
   if (hour >= 6) return { action: 'ask', why: '6 automatic fixes in the last hour' };
   if (!d.onScreen) return { action: 'ask', why: `${d.to}'s original chat isn't on screen` };
   if (!d.box) return { action: 'ask', why: `${d.to}'s input box can't be read` };
-  if (f.kind === 'noreply') return { action: 'ask', why: 'level C: the send was inferred but nothing happened' };
+  if (f.kind === 'noreply') return { action: 'ask', why: d.evidence === 'A' ? 'the message is visible in the chat (verified) but there is no answer after 5 minutes' : 'the send was inferred but nothing happened after 5 minutes (unconfirmed)' };
   if (d.busy) return { action: 'ask', why: `${d.to} is working` };
   // D: our full message still in the box after Send, same chat, recipient idle, 15 s gone, retry left
-  if (d.pressed && d.box.full && d.ageSec >= 15 && d.attempts < 2) return { action: 'press', why: 'level D: the message is still in the box after Send' };
+  if (d.pressed && d.box.full && d.ageSec >= 15 && d.attempts < 2) {
+    if (!d.readable) return { action: 'ask', why: `${d.to}'s sent messages can't be read, so a retry can't be checked` };
+    if (d.newer) return { action: 'ask', why: 'a newer message or reply appeared in that chat since the send' };
+    return { action: 'press', why: 'level D: the message is still in the box after Send' };
+  }
   // E: the ledger shows Send never started for this delivery
   if (!d.pressed && !d.box.ours && d.attempts < 2) return { action: 'send', why: 'level E: Send never started for this delivery' };
   return { action: 'ask', why: d.pressed ? 'Send started, so another send could duplicate it' : 'the box holds part of the message' };
 }
-async function runWatchdog(kind, why) {
+async function runWatchdog(kind, why, bind = {}) {
   if (wdRunning || R.busy) return;
+  const stale = () => (session ? session.id : '') !== bind.sid || ((inflight() || {}).id || '') !== bind.id;
+  if (stale()) return; // the session or the delivery changed while this run waited
   wdRunning = true;
   try {
     const before = await wdFacts(kind, why);
-    const dec = wdDecide(before);
+    let dec = wdDecide(before);
     if (dec.action === 'none') return;
     const fl = inflight();
+    if (dec.action === 'press' || dec.action === 'send') {
+      // Re-check everything immediately before acting
+      const again = await wdFacts(kind, why);
+      const dec2 = wdDecide(again);
+      if (stale() || R.manualOff || R.waitingOn || dec2.action !== dec.action) dec = dec2.action === 'none' || R.manualOff || R.waitingOn ? { action: 'none' } : { action: 'ask', why: dec2.why || 'things changed right before the fix' };
+      if (dec.action === 'none' || stale()) return;
+    }
     let line = '', fixed = false;
     if (dec.action === 'press' || dec.action === 'send') {
       R.wd.count[fl.id] = (R.wd.count[fl.id] || 0) + 1; R.wd.hour = R.wd.hour.filter((t) => Date.now() - t < 3600000).concat(Date.now());
@@ -3075,7 +3108,7 @@ function startNewSession() { session = { id: makeSessionId(), created: new Date(
 function snapshot() {
   return {
     id: session.id, created: session.created, updated: new Date().toISOString(), driveFolder: session.driveFolder || '', name: session.name || '', driveBacked: !!session.driveBacked,
-    title: short(sessionTitle(), 90), task: R.task, urls: panes.map(curUrl), introduced: R.introduced, introChats: R.introChats, wd: R.wd, lastFrom: R.lastFrom, queued: R.queued, preapproved: R.preapproved, seen: R.seen,
+    title: short(sessionTitle(), 90), task: R.task, urls: panes.map(curUrl), introduced: R.introduced, introChats: R.introChats, wd: R.wd, manualOff: R.manualOff, lastFrom: R.lastFrom, queued: R.queued, preapproved: R.preapproved, seen: R.seen,
     ledger: R.ledger, inflight: R.inflight, known: R.known, held: R.held, blocker: R.blocker, keyVersion: KEY_VERSION, convIds: R.convIds, sentHeads: R.sentHeads, chipped: R.chipped, nums: R.nums, lastIn: R.lastIn, remind: R.remind, private: R.private,
     questions, summaryText, chatLog: chatLog.slice(-300), modHistory: modHistory.slice(-60),
     logEntries: logEntries.map((e) => ({ ...e, time: e.time instanceof Date ? e.time.toISOString() : e.time }))
@@ -3113,7 +3146,7 @@ function updateSessionName() {
 function applySession(j, loadUrls) {
   restoring = true;
   session = { id: j.id, created: j.created, driveFolder: j.driveFolder || '', name: j.name || '', driveBacked: !!j.driveBacked };
-  R.task = j.task || ''; R.introduced = j.introduced || [false, false]; R.introChats = j.introChats || {}; R.wd = j.wd || { count: {}, hour: [], log: [] }; R.lastFrom = j.lastFrom ?? null;
+  R.task = j.task || ''; R.introduced = j.introduced || [false, false]; R.introChats = j.introChats || {}; R.wd = j.wd || { count: {}, hour: [], log: [] }; R.manualOff = !!j.manualOff; R.lastFrom = j.lastFrom ?? null;
   R.queued = j.queued || [[], []]; R.preapproved = j.preapproved || []; R.turn = 0; R.complete = [false, false];
   R.seen = j.seen || ['', ''];
   R.ledger = j.ledger || []; R.inflight = j.inflight || null; R.known = j.known || [[], []]; R.held = j.held || []; R.blocker = j.blocker || '';

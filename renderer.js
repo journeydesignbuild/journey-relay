@@ -147,13 +147,14 @@ function pgRead(sel, busySel, userSel) {
     if (busyIgnored.length < 3) busyIgnored.push(describe(el));
   }
   const idOf = (el) => { for (let n = el, d = 0; n && n.getAttribute && d < 4; n = n.parentElement, d++) { const v = n.getAttribute('data-message-id') || n.getAttribute('data-turn-id'); if (v) return v; } return ''; };
-  let userCount = -1, userLast = '', userChip = false, userFiles = '';
+  let userCount = -1, userLast = '', userFirst = '', userChip = false, userFiles = '';
   if (userSel) {
     try {
       const us = [...document.querySelectorAll(userSel)].filter(vis);
       userCount = us.length;
       const lu = us[us.length - 1];
       userLast = lu ? (lu.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+      userFirst = lu ? ((lu.innerText || '').split('\n').map((l) => l.trim()).find(Boolean) || '').slice(0, 200) : '';
       try {
         const att = lu ? [...lu.querySelectorAll('[data-testid*="attachment" i], [data-testid*="file" i], [class*="attachment" i]')] : [];
         userChip = att.length > 0;
@@ -161,7 +162,7 @@ function pgRead(sel, busySel, userSel) {
       } catch (e) {}
     } catch (e) {}
   }
-  return { count: els.length, text: last ? txt(last) : '', busy, busyWhy, busyIgnored, id: last ? idOf(last) : '', userCount, userLast, userChip, userFiles };
+  return { count: els.length, text: last ? txt(last) : '', busy, busyWhy, busyIgnored, id: last ? idOf(last) : '', userCount, userLast, userFirst, userChip, userFiles };
 }
 function pgFocusInput(sel, clear) {
   const vis = (e) => e.getClientRects().length > 0;
@@ -778,6 +779,8 @@ function noteBoxMismatch(i, box, text) {
   const show = (x) => JSON.stringify(x.slice(Math.max(0, k - 50), k + 60));
   lastBoxMismatch = `${new Date().toLocaleTimeString()} ${label(i)}: message ${A.length} chars, box ${B.length} chars, first difference at ${k}\n    message: ${show(A)}\n    box:     ${show(B)}`;
 }
+// A save counts before pressing Send only if it reached the storage this session needs (Drive, for a Drive-backed session)
+const saveOk = (r) => !!r && r !== 'local' && !(r === 'computer' && session && session.driveBacked);
 class SaveFailed extends Error { constructor() { super('The delivery record could not be saved before pressing Send, so nothing was pressed.'); } }
 class BoxNotEmpty extends Error { constructor(i) { super(`${label(i)}'s input box has an attachment I didn't add (or couldn't be cleared), so nothing was typed into it.`); } }
 // Text as the input box shows it, allowing only known editor changes: line endings and blank lines, non-breaking
@@ -1192,6 +1195,7 @@ async function saveNow() {
   try {
     if (window.__jpFailSave) throw new Error('test: save disabled');
     if (window.__jpSaveDelay) await sleep(window.__jpSaveDelay);
+    if (window.__jpSaveResult) return window.__jpSaveResult; // test hook: pretend the save landed only on this computer
     const r = await window.api.saveSession(snapshot());
     if (r === false || (r && r.error)) throw new Error((r && r.error) || 'not saved');
     if (r && r.where === 'local' && !saveNow.warned) { saveNow.warned = true; note(`Couldn't save the session to Google Drive (${r.driveError || 'error'}), so it was saved on this computer instead.`, true); }
@@ -1559,14 +1563,15 @@ async function submit(e) {
   e.attempts++;
   R.chipped[e.to] = false;
   await bindToScreen(e);
-  const pressGate = async () => { e.pressedAt = nowIso(); const ok = await saveNow(); if (!ok || ok === 'local' || (ok === 'computer' && session && session.driveBacked)) { delete e.pressedAt; return false; } return true; };
+  const pressGate = async () => { e.pressedAt = nowIso(); const ok = saveOk(await saveNow()); if (!ok || (wdGuards.has(e.id) && wdGuards.get(e.id)())) { delete e.pressedAt; if (ok) await saveNow(); return false; } return true; };
   R.beforePress = pressGate;
   try {
     if (movedFrom(e.to, e.destId) || R.private[e.to]) throw new DestChanged(e.to);
     await sendOnly(e.to, e.out, e.files || [], undefined, e.destId);
   } catch (err) {
     if (err instanceof SaveFailed) {
-      e.attempts--; await setState(e, 'captured'); // the record of the press couldn't be saved, so Send was never pressed
+      e.attempts--; await setState(e, 'captured'); // the record of the press couldn't be saved (or the watchdog run was cancelled), so Send was never pressed
+      if (wdGuards.has(e.id) && wdGuards.get(e.id)()) { note('Watchdog fix cancelled right before Send (the relay was stopped or changed). Nothing was pressed.'); return; }
       block(`couldn't save the delivery record right before pressing Send, so ${label(e.from)} RESPONSE ${e.num || '?'} was NOT sent to ${label(e.to)} (it may be sitting in the box). Check Google Drive, then tell the moderator "resend".`);
       return;
     }
@@ -1641,12 +1646,13 @@ async function retryOnce(e, kind) {
   if (kind === 'chip') { block(retryBlock(e, 'chip', what)); return; }
   const c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', ')).catch(() => null);
   try {
-    if (kind === 'resend' && c && c.found && !stillOurs(c.text, e.out)) { note(`Sending ${label(e.from)} RESPONSE ${e.num || '?'} to ${label(e.to)} again.`); const g = async () => { e.pressedAt = nowIso(); return !!(await saveNow()); }; R.beforePress = g; try { await typeAndSend(p, e.out, 1, e.destId, true); } finally { if (R.beforePress === g) R.beforePress = null; } }
+    if (kind === 'resend' && c && c.found && !stillOurs(c.text, e.out)) { note(`Sending ${label(e.from)} RESPONSE ${e.num || '?'} to ${label(e.to)} again.`); const g = async () => { e.pressedAt = nowIso(); const ok = saveOk(await saveNow()); if (!ok || (wdGuards.has(e.id) && wdGuards.get(e.id)())) { delete e.pressedAt; if (ok) await saveNow(); return false; } return true; }; R.beforePress = g; try { await typeAndSend(p, e.out, 1, e.destId, true); } finally { if (R.beforePress === g) R.beforePress = null; } }
     else {
       if (!(c && (!e.fileCount || !c.chips) && boxHasAll(c.text, e.out))) { block(retryBlock(e, 'box', what)); return; }
       note(`${label(e.from)} RESPONSE ${e.num || '?'} was still in ${label(e.to)}'s box after Send. Pressing Send once more.`);
       e.evidence = 'D'; e.pressedAt = nowIso();
-      if (!(await saveNow())) { block(`couldn't save the delivery record before pressing Send again, so nothing was pressed in ${label(e.to)}. Tell the moderator "resend" once Drive is reachable.`); return; }
+      if (!saveOk(await saveNow())) { delete e.pressedAt; block(`couldn't save the delivery record before pressing Send again, so nothing was pressed in ${label(e.to)}. Tell the moderator "resend" once Drive is reachable.`); return; }
+      if (wdGuards.has(e.id) && wdGuards.get(e.id)()) { delete e.pressedAt; await saveNow(); note('Watchdog fix cancelled right before Send (the relay was stopped or changed).'); return; }
       await pressOnce(p, e.destId, boxCanon(e.out));
     }
   } catch (err) {
@@ -1700,13 +1706,14 @@ async function sentVisible(e) {
     const r = await readPane(e.to);
     if (destState(e.to, e.destId) !== 'same') return false; // the chat changed during the read
     if (!r || r.userCount < 0 || !e.base || !(r.userCount > e.base.userCount || norm(r.userLast) !== norm(e.base.userLast))) return false;
-    return String(r.userLast || '').trim().startsWith(hdr); // a new sent bubble whose first line is this exact header
+    return String(r.userFirst || '').trim() === hdr; // a new sent bubble whose first line is exactly this header
   } catch (err) { return false; }
 }
 // ---------- Watchdog ----------
 // Wakes on every stop and on a delivery with no answer after 5 minutes. The APP decides what may be done (evidence
 // ladder A–E, limits); the moderator model only writes the one line Justin reads.
 let wdRunning = false;
+const wdGuards = new Map(); // delivery id → "cancel the press?" check for a watchdog fix in progress
 function watchdog(kind, why) {
   if (settings.watchdog === false) return;
   const fl = inflight(), key = `${kind}:${fl ? fl.id : ''}:${String(why).slice(0, 60)}`;
@@ -1721,7 +1728,7 @@ async function wdFacts(kind, why) {
   if (!fl) return { ...f, fl: null };
   const p = panes[fl.to], a = adapterFor(p);
   const onScreen = destState(fl.to, fl.destId) === 'same';
-  let box = null, busy = false, readable = false, newer = false;
+  let box = null, busy = false, readable = false, newer = false, receipt = false;
   if (onScreen && a) {
     const c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', ')).catch(() => null);
     if (c && c.found) box = { empty: !norm(c.text), ours: stillOurs(c.text, fl.out), full: boxHasAll(c.text, fl.out) };
@@ -1730,10 +1737,13 @@ async function wdFacts(kind, why) {
     else if (r) {
       busy = !!r.busy || !!working[fl.to];
       readable = r.userCount >= 0;
-      newer = !!fl.base && ((fl.base.hash && r.key && r.key !== fl.base.hash) || (r.userCount >= 0 && fl.base.userCount >= 0 && r.userCount > fl.base.userCount + (fl.pressedAt ? 1 : 0)));
+      const hdr = (String(fl.out || '').match(/^---[A-Z0-9][A-Z0-9 _-]*? START~ RESPONSE \d{1,4}---/) || [''])[0];
+      const newBubble = !!fl.base && r.userCount >= 0 && fl.base.userCount >= 0 && (r.userCount > fl.base.userCount || norm(r.userLast) !== norm(fl.base.userLast));
+      receipt = newBubble && !!hdr && String(r.userFirst || '').trim() === hdr; // our message is the newest sent bubble
+      newer = !!fl.base && ((fl.base.hash && r.key && r.key !== fl.base.hash) || (newBubble && !receipt)); // a new reply, or a sent bubble that isn't ours
     } else box = null; // a failed read is not "idle"
   }
-  return { ...f, fl: { id: fl.id, state: fl.state, evidence: fl.evidence || '', from: label(fl.from), to: label(fl.to), toName: aiName(fl.to), num: fl.num || '?', attempts: fl.attempts || 0, pressed: !!fl.pressedAt, ageSec: Math.round((Date.now() - new Date(fl.pressedAt || fl.queuedAt || fl.capturedAt).getTime()) / 1000), onScreen, box, busy, readable, newer } };
+  return { ...f, fl: { id: fl.id, state: fl.state, evidence: fl.evidence || '', from: label(fl.from), to: label(fl.to), toName: aiName(fl.to), num: fl.num || '?', attempts: fl.attempts || 0, pressed: !!fl.pressedAt, ageSec: Math.round((Date.now() - new Date(fl.pressedAt || fl.queuedAt || fl.capturedAt).getTime()) / 1000), onScreen, box, busy, readable, newer, receipt } };
 }
 // The app's recovery rules. Returns { action: 'press' | 'send' | 'ask' | 'none', why }
 function wdDecide(f) {
@@ -1746,6 +1756,7 @@ function wdDecide(f) {
   if (hour >= 6) return { action: 'ask', why: '6 automatic fixes in the last hour' };
   if (!d.onScreen) return { action: 'ask', why: `${d.to}'s original chat isn't on screen` };
   if (!d.box) return { action: 'ask', why: `${d.to}'s input box can't be read` };
+  if (d.receipt && ['queued', 'uncertain'].includes(d.state)) return { action: 'verify', why: 'our message is the newest sent message in that chat' };
   if (f.kind === 'noreply') return { action: 'ask', why: d.evidence === 'A' ? 'the message is visible in the chat (verified) but there is no answer after 5 minutes' : 'the send was inferred but nothing happened after 5 minutes (unconfirmed)' };
   if (d.busy) return { action: 'ask', why: `${d.to} is working` };
   // D: our full message still in the box after Send, same chat, recipient idle, 15 s gone, retry left
@@ -1760,7 +1771,7 @@ function wdDecide(f) {
 }
 async function runWatchdog(kind, why, bind = {}) {
   if (wdRunning || R.busy) return;
-  const stale = () => (session ? session.id : '') !== bind.sid || ((inflight() || {}).id || '') !== bind.id;
+  const stale = () => (!!bind.sid && (session ? session.id : '') !== bind.sid) || ((inflight() || {}).id || '') !== bind.id; // a session created meanwhile (none existed) isn't a change
   if (stale()) return; // the session or the delivery changed while this run waited
   wdRunning = true;
   try {
@@ -1768,6 +1779,14 @@ async function runWatchdog(kind, why, bind = {}) {
     let dec = wdDecide(before);
     if (dec.action === 'none') return;
     const fl = inflight();
+    if (dec.action === 'verify') {
+      if (stale()) return;
+      const f2 = inflight(); f2.evidence = 'A'; R.blocker = ''; await markSubmitted(f2);
+      const line = `Checked: ${label(f2.from)} RESPONSE ${f2.num || '?'} is in ${label(f2.to)}'s chat (verified), so the relay continues.`;
+      if (!R.on && !R.manualOff && !R.waitingOn) setRelay(true, 'Relay back on after the watchdog check.');
+      R.wd.log.push({ at: nowIso(), kind, action: 'verified', line, before, after: null }); modMsg('sys', line); autosave(); pushStatus();
+      return;
+    }
     if (dec.action === 'press' || dec.action === 'send') {
       // Re-check everything immediately before acting
       const again = await wdFacts(kind, why);
@@ -1780,8 +1799,11 @@ async function runWatchdog(kind, why, bind = {}) {
       R.wd.count[fl.id] = (R.wd.count[fl.id] || 0) + 1; R.wd.hour = R.wd.hour.filter((t) => Date.now() - t < 3600000).concat(Date.now());
       const wasBlocked = !!R.blocker; R.blocker = '';
       modStatus(dec.action === 'press' ? `Watchdog: pressing Send in ${label(fl.to)}…` : `Watchdog: sending ${label(fl.from)} ${fl.num || '?'} to ${label(fl.to)}…`);
-      if (dec.action === 'press') await retryOnce(fl, 'text');
-      else { fl.evidence = 'E'; await submit(fl); }
+      wdGuards.set(fl.id, () => !!R.manualOff || !!R.waitingOn || stale()); // re-checked after the pre-press save, right before Send (kept off the record: records must stay saveable)
+      try {
+        if (dec.action === 'press') await retryOnce(fl, 'text');
+        else { fl.evidence = 'E'; await submit(fl); }
+      } finally { wdGuards.delete(fl.id); }
       modStatus('');
       fixed = ['awaiting', 'completed'].includes(fl.state) && !R.blocker;
       if (fixed && wasBlocked && !R.on && !R.manualOff && !R.waitingOn) setRelay(true, 'Relay back on after the watchdog fix.');
@@ -1799,10 +1821,12 @@ async function runWatchdog(kind, why, bind = {}) {
 // One line for Justin: "[What stopped] because [cause]; [one action Justin can take]."
 async function wdLine(f, dec) {
   const d = f.fl;
-  const fallback = d ? `Relay stopped on ${d.from} RESPONSE ${d.num} → ${d.to} because ${dec.why}; open ${d.toName} and tell the moderator "it arrived" if you see it or "resend" if it's missing.` : `Relay stopped because ${f.why}; tell the moderator "reset" to continue.`;
+  const fallback = !d ? `Relay stopped because ${f.why}; tell the moderator "reset" to continue.`
+    : d.evidence === 'A' ? `${d.toName} hasn't answered ${d.from} RESPONSE ${d.num} because of something in that chat (the message is there); open ${d.toName}'s original chat and check why it hasn't replied.`
+    : `Relay stopped on ${d.from} RESPONSE ${d.num} → ${d.to} because ${dec.why}; open ${d.toName} and tell the moderator "it arrived" if you see it or "resend" if it's missing.`;
   if (!settings.sumModel) return fallback;
   const res = await window.api.call({ model: settings.sumModel, max_tokens: 120,
-    system: `You write ONE line for Justin's phone about why his AI relay stopped. Exact shape: "[What stopped] because [cause]; [one action Justin can take]." Max 40 words, plain words, no preamble. Actions he can take: open a chat and look; tell the moderator "it arrived", "resend", "reset" or "drop it"; close a document panel; go back to the original chat; sign in; wait for a usage limit. Pick the one action that fits the facts. Never say something was delivered unless the facts show it.`,
+    system: `You write ONE line for Justin's phone about why his AI relay stopped. Exact shape: "[What stopped] because [cause]; [one action Justin can take]." Max 40 words, plain words, no preamble. Actions he can take: open a chat and look; tell the moderator "it arrived", "resend", "reset" or "drop it"; close a document panel; go back to the original chat; sign in; wait for a usage limit. Pick the one action that fits the facts. Never say something was delivered unless the facts show it. If fl.evidence is "A" the message is verified in the chat: never suggest "resend"; tell him to open that original chat and check why the AI hasn't answered.`,
     messages: [{ role: 'user', content: `Facts (from the app): ${JSON.stringify(f)}\nApp decision: ask Justin, because ${dec.why}.` }] }).catch((e) => ({ error: e.message }));
   if (!res || res.error) return fallback;
   const t = (res.data.content || []).filter((c) => c.type === 'text').map((c) => c.text).join(' ').replace(/\s+/g, ' ').trim();

@@ -975,6 +975,7 @@ module.exports = (win, app) => {
       console.log('>> test 95 ' + new Date().toISOString().slice(11,19));
       // ---- 95. Evidence A on a normal delivery (sent message visible); level C after 5 min asks, never resends ----
       await clean();
+      await js('R.introChats[destOf(1)] = true; true'); // not the first message in this chat (that one starts with the rules and stays B)
       await site(0, `post(v3('${await js('pad3(R.nums[0] + 1)')}', 'Evidence test 95.', { to: '000' }))`);
       const ok95 = await waitFor(`R.ledger.some(e => e.from === 0 && e.state === 'awaiting' && /Evidence test 95/.test(e.out || ''))`, 40000);
       const ev95 = await js(`(R.ledger.filter(e => /Evidence test 95/.test(e.out || '')).pop() || {}).evidence`);
@@ -1046,6 +1047,48 @@ module.exports = (win, app) => {
       const c100 = { got: (await recv(1)) - b100, logged: await js(`R.wd.log.length`) };
       check('100. Pending watchdog run: no action after a manual stop or a delivery change', a100.got === 0 && a100.logged === 0 && a100.state === 'captured' && c100.got === 0 && c100.logged === 0, JSON.stringify({ a100, c100 }));
       await js(`R.inflight = null; R.blocker = ''; if (!R.on) setRelay(true); true`);
+
+      console.log('>> test 101 ' + new Date().toISOString().slice(11,19));
+      // ---- 101. Drive-backed session, retry whose save lands only on this computer: nothing pressed ----
+      await clean();
+      await site(1, 'window.presses = 0; true');
+      await js(mkE('w101', "{ state: 'uncertain', attempts: 1, pressedAt: new Date(Date.now() - 30000).toISOString(), queuedAt: new Date(Date.now() - 30000).toISOString() }"));
+      await site(1, `box.value = 'Watchdog delivery w101: please review.'; true`);
+      const r101 = await js(`(async () => { session.driveBacked = true; window.__jpSaveResult = 'local'; const e = R.ledger.find((x) => x.id === 'w101'); await retryOnce(e, 'text'); window.__jpSaveResult = null; return { blk: /couldn't save/.test(R.blocker || ''), pressed: !!e.pressedAt }; })()`);
+      const pr101 = await site(1, 'window.presses');
+      await site(1, `box.value = ''; true`); await js(`{ const f = inflight(); if (f) setState(f, 'cancelled'); } R.inflight = null; R.blocker = ''; true`);
+      check('101. Drive-backed retry with a local-only save: Send not pressed', r101.blk && pr101 === 0, JSON.stringify({ ...r101, presses: pr101 }));
+
+      console.log('>> test 102 ' + new Date().toISOString().slice(11,19));
+      // ---- 102. Exactly one new sent bubble: ours → verified, no press; someone else's → ask, no press ----
+      await clean();
+      const base102 = await js(`(async () => { const r = await readPane(1); return { count: r.count, id: r.id || '', hash: r.key, userCount: r.userCount, userLast: r.userLast || '' }; })()`);
+      const mk102 = (id) => `{ state: 'uncertain', attempts: 1, pressedAt: new Date(Date.now() - 30000).toISOString(), queuedAt: new Date(Date.now() - 30000).toISOString(), base: ${JSON.stringify(base102)}, out: '---ALPHA START~ RESPONSE 777---\\n\\nOne bubble test ${id}.' }`;
+      await js(mkE('w102a', mk102('a')));
+      await site(1, `addUser('---ALPHA START~ RESPONSE 777---\\n\\nOne bubble test a.'); box.value = '---ALPHA START~ RESPONSE 777---\\n\\nOne bubble test a.'; window.presses = 0; true`);
+      const dA = await js(`(async () => wdDecide(await wdFacts('stop', 'test')))()`);
+      await js(`{ const f = inflight(); if (f) setState(f, 'cancelled'); } R.inflight = null; true`);
+      const base102b = await js(`(async () => { const r = await readPane(1); return { count: r.count, id: r.id || '', hash: r.key, userCount: r.userCount, userLast: r.userLast || '' }; })()`);
+      await js(mkE('w102b', `{ state: 'uncertain', attempts: 1, pressedAt: new Date(Date.now() - 30000).toISOString(), queuedAt: new Date(Date.now() - 30000).toISOString(), base: ${JSON.stringify(base102b)}, out: '---ALPHA START~ RESPONSE 778---\\n\\nOne bubble test b.' }`));
+      await site(1, `addUser('Justin typed his own prompt here'); box.value = '---ALPHA START~ RESPONSE 778---\\n\\nOne bubble test b.'; true`);
+      const dB = await js(`(async () => wdDecide(await wdFacts('stop', 'test')))()`);
+      const pr102 = await site(1, 'window.presses');
+      await site(1, `box.value = ''; true`); await js(`{ const f = inflight(); if (f) setState(f, 'cancelled'); } R.inflight = null; R.blocker = ''; true`);
+      check('102. One new sent bubble: ours → verify (no press); Justin\'s → ask (no press)', dA.action === 'verify' && dB.action === 'ask' && /isn't ours|newer/.test(dB.why) && pr102 === 0, JSON.stringify({ dA, dB, presses: pr102 }));
+
+      console.log('>> test 103 ' + new Date().toISOString().slice(11,19));
+      // ---- 103. Justin presses Stop while the watchdog's pre-press save is running: nothing is pressed ----
+      await clean();
+      await site(1, 'window.presses = 0; true');
+      const b103 = await recv(1);
+      await js(mkE('w103'));
+      await js(`window.__jpSaveDelay = 0; window.__jpBeforePaste = async (i) => { if (i === 1) { window.__jpSaveDelay = 3000; window.__jpBeforePaste = null; setTimeout(() => { R.manualOff = true; setRelay(false); }, 1000); } }; block('test stop 103'); true`);
+      await sleep(15000);
+      await js('window.__jpSaveDelay = 0; true');
+      const r103 = await js(`(() => { const e = R.ledger.find((x) => x.id === 'w103') || {}; return { state: e.state, pressed: !!e.pressedAt }; })()`);
+      const got103 = (await recv(1)) - b103; const pr103 = await site(1, 'window.presses');
+      await site(1, `box.value = ''; true`); await js(`R.manualOff = false; { const f = inflight(); if (f) setState(f, 'cancelled'); } R.inflight = null; R.blocker = ''; if (!R.on) setRelay(true); true`);
+      check('103. Stop pressed during the pre-press save: Send never pressed', got103 === 0 && pr103 === 0 && !r103.pressed, JSON.stringify({ ...r103, got103, presses: pr103 }));
 
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);

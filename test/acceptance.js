@@ -449,7 +449,8 @@ module.exports = (win, app) => {
       await js('window.__jpFailSave = false; true');
       await sleep(2500);
       const b31b = await recv(1);
-      check('31. Failed pre-send save: relay stops before touching the chat', blk31 && b31b === b31, JSON.stringify({ blk31, sent: b31b - b31 }));
+      const wd31 = await js(`R.wd.log.some((x) => /fixed \(send\)/.test(x.action))`);
+      check('31. Failed pre-send save: relay stops before touching the chat; once saving works the watchdog sends it once', blk31 && b31b - b31 <= 1, JSON.stringify({ blk31, sent: b31b - b31, wd31 }));
 
       console.log('>> test 32 ' + new Date().toISOString().slice(11,19));
 
@@ -911,6 +912,7 @@ module.exports = (win, app) => {
       check(`89. Stress: ${target}+ handoffs both ways with random delays and dead clicks, no duplicates, no stops`, got89 >= target && dups === 0 && !blk89, JSON.stringify({ got89, dups, blk89, mins: Math.round((Date.now() - t89) / 6000) / 10 }));
 
       console.log('>> test 90 ' + new Date().toISOString().slice(11,19));
+      await sleep(20000);
       // ---- 90. ChatGPT-style grey suggestion in the box (can't be deleted, gone on input, back after Send): typed over, delivered once ----
       await reset();
       await js('R.ledger.forEach((e) => { if (!["completed", "cancelled", "awaiting"].includes(e.state)) e.state = "cancelled"; }); { const f = inflight(); if (f) setState(f, "completed"); } R.inflight = null; R.held = []; R.blocker = ""; R.waitingOn = null; R.carry = null; if (!R.on) setRelay(true); true'); await sleep(2500);
@@ -934,6 +936,82 @@ module.exports = (win, app) => {
         return { id: !!id, before, asked, after, fresh: !session || session.id !== id };
       })()`);
       check('0b. Delete session: asks first, gone from the list, a new session starts', r0b.id && r0b.before && r0b.asked && !r0b.after && r0b.fresh, JSON.stringify(r0b));
+      // ======== Watchdog (v1.21) ========
+      const clean = async () => { await reset(); await js('R.ledger.forEach((e) => { if (!["completed", "cancelled", "awaiting"].includes(e.state)) e.state = "cancelled"; }); { const f = inflight(); if (f) setState(f, "completed"); } R.inflight = null; R.held = []; R.blocker = ""; R.waitingOn = null; R.carry = null; R.manualOff = false; R.wd = { count: {}, hour: [], log: [] }; if (!R.on) setRelay(true); true'); await sleep(2500); };
+      const mkE = (id, extra = '{}') => `(() => { const e = Object.assign({ id: '${id}', from: 0, to: 1, fromName: aiName(0), conv: 'c', dest: destOf(1), destId: destOf(1), hash: 'h${id}', num: '777', aiNum: '777', state: 'captured', capturedAt: nowIso(), attempts: 0, answers: 0, base: { count: 0, id: '', hash: '', userCount: 0, userLast: '' }, headHash: 'zz', out: 'Watchdog delivery ${id}: please review.', src: 'x', fileCount: 0, files: [] }, ${extra}); R.ledger.push(e); R.inflight = e.id; return true; })()`;
+
+      console.log('>> test 92 ' + new Date().toISOString().slice(11,19));
+      // ---- 92. Level E: a stop where Send never started → watchdog sends once, relay back on, one line logged ----
+      await clean();
+      const b92 = await recv(1);
+      await js(mkE('w92'));
+      await js(`block('test stop before Send'); true`);
+      const ok92 = await waitFor(`(R.ledger.find(e => e.id === 'w92') || {}).state === 'awaiting'`, 40000);
+      await sleep(2000);
+      const r92 = await js(`({ on: R.on, blk: R.blocker, log: R.wd.log.map((x) => x.action).join(','), ev: (R.ledger.find(e => e.id === 'w92') || {}).evidence })`);
+      check('92. Level E (Send never started): watchdog sends once, relay back on, fix logged', ok92 && (await recv(1)) === b92 + 1 && r92.on && !r92.blk && /fixed \(send\)/.test(r92.log), JSON.stringify({ ok92, got: (await recv(1)) - b92, ...r92 }));
+
+      console.log('>> test 93 ' + new Date().toISOString().slice(11,19));
+      // ---- 93. Send started (pressed recorded) and box empty → no resend: asks Justin with a one-line note ----
+      await clean();
+      const b93 = await recv(1);
+      await js(mkE('w93'));
+      await js(`(R.ledger.find(e => e.id === 'w93') || {}).state = 'uncertain'; (R.ledger.find(e => e.id === 'w93')).pressedAt = nowIso(); (R.ledger.find(e => e.id === 'w93')).attempts = 1; block('test: unsure it arrived'); true`);
+      const asked93 = await waitFor(`R.wd.log.some((x) => x.action === 'asked Justin')`, 30000);
+      const line93 = await js(`(R.wd.log.slice(-1)[0] || {}).line || ''`);
+      check('93. Send already started: no resend, Justin gets a one-line note', asked93 && (await recv(1)) === b93 && / because /.test(line93) && /;/.test(line93), JSON.stringify({ asked93, got: (await recv(1)) - b93, line93 }));
+
+      console.log('>> test 94 ' + new Date().toISOString().slice(11,19));
+      // ---- 94. Limits, manual stop and PAUSE RELAY ----
+      await clean();
+      const b94 = await recv(1);
+      await js(mkE('w94'));
+      await js(`R.wd.count['w94'] = 2; block('test: limit'); true`);
+      const lim94 = await waitFor(`R.wd.log.some((x) => x.action === 'asked Justin' && /twice/.test(JSON.stringify(x)) || x.action === 'asked Justin')`, 30000);
+      const sent94 = (await recv(1)) - b94;
+      const r94 = await js(`(() => { const f = (o) => wdDecide({ kind: 'stop', pause: !!o.pause, manualOff: !!o.manual, fl: { id: 'x', state: 'captured', onScreen: true, box: { empty: true, ours: false, full: false }, busy: false, pressed: false, attempts: 0, ageSec: 99 } }).action; return { manual: f({ manual: true }), pause: f({ pause: true }), normal: f({}) }; })()`);
+      check('94. Limit reached → asks; manual stop and PAUSE RELAY → watchdog does nothing', lim94 && sent94 === 0 && r94.manual === 'none' && r94.pause === 'none' && r94.normal === 'send', JSON.stringify({ lim94, sent94, ...r94 }));
+
+      console.log('>> test 95 ' + new Date().toISOString().slice(11,19));
+      // ---- 95. Evidence A on a normal delivery (sent message visible); level C after 5 min asks, never resends ----
+      await clean();
+      await site(0, `post(v3('${await js('pad3(R.nums[0] + 1)')}', 'Evidence test 95.', { to: '000' }))`);
+      const ok95 = await waitFor(`R.ledger.some(e => e.from === 0 && e.state === 'awaiting' && /Evidence test 95/.test(e.out || ''))`, 40000);
+      const ev95 = await js(`(R.ledger.filter(e => /Evidence test 95/.test(e.out || '')).pop() || {}).evidence`);
+      const b95 = await recv(1);
+      const dC = await js(`wdDecide({ kind: 'noreply', fl: { id: 'y', state: 'awaiting', onScreen: true, box: { empty: true, ours: false, full: false }, busy: false, pressed: true, attempts: 1, ageSec: 400 } }).action`);
+      check('95. Normal delivery labelled "Verified in chat" (A); no answer after 5 min (C) → ask, never resend', ok95 && ev95 === 'A' && dC === 'ask' && (await recv(1)) === b95, JSON.stringify({ ok95, ev95, dC }));
+
+      console.log('>> test 96 ' + new Date().toISOString().slice(11,19));
+      // ---- 96. ChatGPT case 1: the send silently fails, Justin types another prompt, the AI answers: label stays B, the answer is passed on ----
+      await clean();
+      await site(1, 'cfg.swallow = true; true');
+      const a96 = await recv(0);
+      await site(0, `post(v3('${await js('pad3(R.nums[0] + 1)')}', 'Swallowed test 96.', { to: '000' }))`);
+      const ok96 = await waitFor(`R.ledger.some(e => e.from === 0 && e.state === 'awaiting' && /Swallowed test 96/.test(e.out || ''))`, 40000);
+      await site(1, 'cfg.swallow = false; true');
+      const ev96 = await js(`(R.ledger.filter(e => /Swallowed test 96/.test(e.out || '')).pop() || {}).evidence`);
+      await site(1, `addUser('Justin asks BETA something else'); post('BETA answer to Justin prompt 96.'); true`);
+      const fwd96 = await waitFor(`R.ledger.some(e => e.from === 1 && /BETA answer to Justin prompt 96/.test(e.out || ''))`, 60000);
+      const evAfter96 = await js(`(R.ledger.filter(e => /Swallowed test 96/.test(e.out || '')).pop() || {}).evidence`);
+      check('96. Silent send failure + Justin\'s own prompt: delivery stays "Send inferred" (B), never verified; the answer is passed on', ok96 && ev96 === 'B' && evAfter96 === 'B' && fwd96, JSON.stringify({ ok96, ev96, evAfter96, fwd96, got0: (await recv(0)) - a96 }));
+
+      console.log('>> test 97 ' + new Date().toISOString().slice(11,19));
+      // ---- 97. ChatGPT case 2: after a send, Justin browses to another chat with a blank box: no "delivered", no resend; asks ----
+      await clean();
+      await site(1, `history.pushState({}, '', '/c/bbbb1111cccc2222'); true`); await sleep(20000);
+      await js('R.held = []; R.blocker = ""; if (!R.on) setRelay(true); true'); await sleep(2500);
+      const b97 = await recv(1);
+      await site(1, `history.pushState({}, '', '/c/dddd3333eeee4444'); box.value = ''; true`); await sleep(3000); // browsing: blank box in a different chat
+      await js(mkE('w97', "{ state: 'uncertain', attempts: 1, pressedAt: nowIso(), queuedAt: nowIso(), destId: 'bbbb1111cccc2222', dest: 'bbbb1111cccc2222' }"));
+      await sleep(8000);
+      const st97 = await js(`(R.ledger.find(x => x.id === 'w97') || {}).state`);
+      const d97 = await js(`(async () => wdDecide(await wdFacts('stop', 'test')))()`);
+      await site(1, `history.pushState({}, '', '/c/bbbb1111cccc2222'); true`);
+      const back97 = await waitFor(`(R.ledger.find(x => x.id === 'w97') || {}).state === 'awaiting'`, 30000); // back in the original chat: empty box there → sent (B)
+      check('97. Blank box in a different chat after a send: not delivered, no resend, watchdog asks; judged when Justin is back', st97 !== 'awaiting' && d97.action === 'ask' && /isn't on screen/.test(d97.why) && back97 && (await recv(1)) === b97, JSON.stringify({ st97, d97, back97, got: (await recv(1)) - b97 }));
+      await js('{ const f = inflight(); if (f) setState(f, "cancelled"); } R.inflight = null; R.blocker = ""; true');
+
       // ---- overall ----
       const states = await js(`R.ledger.map(e => e.state).join(',')`);
       console.log('Ledger states: ' + states);

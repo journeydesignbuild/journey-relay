@@ -63,6 +63,8 @@ const R = {
   sideChat: [false, false], // the next reply in this pane answers a moderator message (forwarded like any reply)
   private: [false, false],  // (Private chats were removed: always false)
   sentAt: [0, 0],           // when the relay last pressed Send in each pane
+  wd: { count: {}, hour: [], log: [] }, // watchdog: fixes per delivery, fixes in the last hour, what it did
+  manualOff: false,         // Justin stopped the relay himself: the watchdog never turns it back on
   carry: null,              // a delivery whose paste was cut off by a chat switch: it goes to the chat now on screen
   introChats: {},           // chats that already got the relay rules
   nums: [0, 0],             // the app's own message numbers, per AI
@@ -835,6 +837,7 @@ async function typeAndSend(p, text, sendTries = 5, dest = '', single = false, fi
   let clicked = false;
   if (fileNames.length) sendTries = Math.max(sendTries, 40); // uploads can keep Send disabled for a while
   const msgSel = [a.reply, a.user].filter(Boolean).join(', ');
+  if (R.beforePress) { const f = R.beforePress; R.beforePress = null; await f(); } // the ledger records "Send started" first
   // The check of the box and the click happen in one page action: nothing can change in between
   if (a.send) for (let k = 0; k < sendTries && !clicked; k++) {
     sameChat(true);
@@ -1221,6 +1224,7 @@ function block(why) {
   if (R.on) setRelay(false, `Paused: ${why}`);
   else note(`Paused: ${why}`, true);
   refreshDelivery();
+  watchdog('stop', why);
 }
 function holdMessage(i, text, key, num, why) {
   if (!R.held.some((h) => h.key === key)) R.held.push({ key, from: i, num: num || '', text, at: nowIso(), why });
@@ -1356,7 +1360,8 @@ async function tickOnce() {
   // 1c) The box cleared but the AI never started (site error, usage limit…): tell Justin once
   if (fl && fl.state === 'awaiting' && !fl.noStartNoted && destState(fl.to, fl.destId) === 'same' && Date.now() - new Date(fl.awaitingAt || fl.queuedAt).getTime() > 300000 && (lastWorkAt[fl.to] || 0) < new Date(fl.awaitingAt || fl.queuedAt).getTime()) {
     fl.noStartNoted = true;
-    note(`${label(fl.to)} hasn't started answering ${label(fl.from)} RESPONSE ${fl.num || '?'} in 5 minutes. Its box cleared, but the site may have shown an error or a limit. Look at ${label(fl.to)}: say "resend" or "reset" if it's not there.`, true);
+    if (fl.evidence !== 'A') fl.evidence = 'C';
+    watchdog('noreply', `${label(fl.to)} hasn't started answering ${label(fl.from)} RESPONSE ${fl.num || '?'} in 5 minutes`);
   }
   // 2) Waiting too long for a reply
   if (fl && fl.state === 'awaiting' && Date.now() - new Date(fl.awaitingAt || fl.queuedAt).getTime() > (settings.timeoutMin || 60) * 60000) {
@@ -1552,6 +1557,7 @@ async function submit(e) {
   e.attempts++;
   R.chipped[e.to] = false;
   await bindToScreen(e);
+  R.beforePress = async () => { e.pressedAt = nowIso(); await saveNow(); };
   try {
     if (movedFrom(e.to, e.destId) || R.private[e.to]) throw new DestChanged(e.to);
     await sendOnly(e.to, e.out, e.files || [], undefined, e.destId);
@@ -1568,7 +1574,7 @@ async function submit(e) {
     return;
   }
   if (R.chipped[e.to]) e.chipped = true;
-  e.pressedAt = nowIso();
+  e.pressedAt = e.pressedAt || nowIso();
   await afterPress(e, await verifySubmitted(e));
 }
 // What the box shows after our Send decides it: empty = delivered; our text still there = press once more
@@ -1579,7 +1585,7 @@ async function afterPress(e, v) {
   await setState(e, 'uncertain');
   if (v === 'stuck') block(`${label(e.from)} RESPONSE ${e.num || '?'} is still sitting in ${label(e.to)}'s input box as an attachment and wasn't sent. Press send in ${label(e.to)}, then tell the moderator "it arrived". Or say "reset".`);
   else if (v === 'other') block(`After Send, ${label(e.to)}'s input box holds something other than ${label(e.from)} RESPONSE ${e.num || '?'}. Look at ${label(e.to)}: tell the moderator "it arrived" or "resend".`);
-  else note(`Couldn't see ${label(e.to)}'s input box to confirm ${label(e.from)} RESPONSE ${e.num || '?'} yet. Checking again.`);
+  else note(`Couldn't confirm ${label(e.from)} RESPONSE ${e.num || '?'} in ${label(e.to)} yet${destState(e.to, e.destId) === 'moved' ? ' (another chat is on screen; I will check when you are back in the original one)' : ''}. Checking again.`);
 }
 // Right before pasting: the chat on screen is the destination (Justin may have moved on to another chat)
 async function bindToScreen(e) {
@@ -1596,7 +1602,7 @@ async function verifySubmitted(e) {
   let c = null;
   for (const at of [2000, 5000, 15000]) {
     await sleep(Math.max(0, at - (Date.now() - t0)));
-    if (destState(e.to, e.destId) === 'moved') return 'yes'; // pressed in its chat, then Justin moved on: that chat has it
+    if (destState(e.to, e.destId) === 'moved') return 'unknown'; // Justin moved on right after Send: judged in the original chat when he's back
     c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', ')).catch(() => null);
     if (c && c.found && !stillOurs(c.text, e.out) && !(e.fileCount && c.chips)) return 'yes'; // our message left the box: delivered
   }
@@ -1627,10 +1633,11 @@ async function retryOnce(e, kind) {
   if (kind === 'chip') { block(retryBlock(e, 'chip', what)); return; }
   const c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', ')).catch(() => null);
   try {
-    if (kind === 'resend' && c && c.found && !stillOurs(c.text, e.out)) { note(`Sending ${label(e.from)} RESPONSE ${e.num || '?'} to ${label(e.to)} again.`); await typeAndSend(p, e.out, 1, e.destId, true); }
+    if (kind === 'resend' && c && c.found && !stillOurs(c.text, e.out)) { note(`Sending ${label(e.from)} RESPONSE ${e.num || '?'} to ${label(e.to)} again.`); R.beforePress = async () => { e.pressedAt = nowIso(); await saveNow(); }; await typeAndSend(p, e.out, 1, e.destId, true); }
     else {
       if (!(c && (!e.fileCount || !c.chips) && boxHasAll(c.text, e.out))) { block(retryBlock(e, 'box', what)); return; }
       note(`${label(e.from)} RESPONSE ${e.num || '?'} was still in ${label(e.to)}'s box after Send. Pressing Send once more.`);
+      e.evidence = 'D'; e.pressedAt = nowIso(); await saveNow();
       await pressOnce(p, e.destId, boxCanon(e.out));
     }
   } catch (err) {
@@ -1670,16 +1677,113 @@ async function markSubmitted(e) {
   R.turn++;
   hopsSinceSummary++;
   if (hopsSinceSummary >= 2) summarizeSoon(); // every 2 confirmed handoffs
+  e.evidence = (await sentVisible(e)) ? 'A' : 'B';
   await setState(e, 'awaiting');
   note(`Passed ${label(e.from)} → ${label(e.to)}${e.answers ? ' + your answer' : ''}${e.fileCount ? ` + ${e.fileCount} file${e.fileCount > 1 ? 's' : ''}` : ''}.`);
 }
+// Evidence A: a new sent message in the delivery's own chat that starts like ours (best effort; B otherwise)
+async function sentVisible(e) {
+  try {
+    if (destState(e.to, e.destId) !== 'same') return false;
+    const r = await readPane(e.to);
+    if (!r || r.userCount < 0 || !e.base || !(r.userCount > e.base.userCount || norm(r.userLast) !== norm(e.base.userLast))) return false;
+    return !!boxCanon(e.out).slice(0, 60) && boxCanon(r.userLast).includes(boxCanon(e.out).slice(0, 60));
+  } catch (err) { return false; }
+}
+// ---------- Watchdog ----------
+// Wakes on every stop and on a delivery with no answer after 5 minutes. The APP decides what may be done (evidence
+// ladder A–E, limits); the moderator model only writes the one line Justin reads.
+let wdRunning = false;
+function watchdog(kind, why) {
+  if (settings.watchdog === false) return;
+  const fl = inflight(), key = `${kind}:${fl ? fl.id : ''}:${String(why).slice(0, 60)}`;
+  if (R.wd.lastKey === key && Date.now() - (R.wd.lastAt || 0) < 60000) return; // same stop: already handled
+  R.wd.lastKey = key; R.wd.lastAt = Date.now();
+  setTimeout(() => runWatchdog(kind, why).catch((e) => recordError('Watchdog: ' + e.message)), 1500);
+}
+async function wdFacts(kind, why) {
+  const fl = inflight();
+  const f = { kind, why: String(why).slice(0, 300), relayOn: R.on, pause: !!R.waitingOn, manualOff: !!R.manualOff };
+  if (!fl) return { ...f, fl: null };
+  const p = panes[fl.to], a = adapterFor(p);
+  const onScreen = destState(fl.to, fl.destId) === 'same';
+  let box = null, busy = false;
+  if (onScreen && a) {
+    const c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', ')).catch(() => null);
+    if (c && c.found) box = { empty: !norm(c.text), ours: stillOurs(c.text, fl.out), full: boxHasAll(c.text, fl.out) };
+    const r = await readPane(fl.to).catch(() => null); busy = !!(r && r.busy) || !!working[fl.to];
+  }
+  return { ...f, fl: { id: fl.id, state: fl.state, evidence: fl.evidence || '', from: label(fl.from), to: label(fl.to), toName: aiName(fl.to), num: fl.num || '?', attempts: fl.attempts || 0, pressed: !!fl.pressedAt, ageSec: Math.round((Date.now() - new Date(fl.pressedAt || fl.queuedAt || fl.capturedAt).getTime()) / 1000), onScreen, box, busy } };
+}
+// The app's recovery rules. Returns { action: 'press' | 'send' | 'ask' | 'none', why }
+function wdDecide(f) {
+  if (f.pause) return { action: 'none', why: 'an AI asked Justin to decide (PAUSE RELAY)' };
+  if (f.manualOff) return { action: 'none', why: 'Justin stopped the relay himself' };
+  const d = f.fl;
+  if (!d || !['captured', 'queued', 'uncertain', 'awaiting'].includes(d.state)) return { action: 'ask', why: 'no delivery the app can act on' };
+  const n = R.wd.count[d.id] || 0, hour = R.wd.hour.filter((t) => Date.now() - t < 3600000).length;
+  if (n >= 2) return { action: 'ask', why: 'already fixed this delivery twice' };
+  if (hour >= 6) return { action: 'ask', why: '6 automatic fixes in the last hour' };
+  if (!d.onScreen) return { action: 'ask', why: `${d.to}'s original chat isn't on screen` };
+  if (!d.box) return { action: 'ask', why: `${d.to}'s input box can't be read` };
+  if (f.kind === 'noreply') return { action: 'ask', why: 'level C: the send was inferred but nothing happened' };
+  if (d.busy) return { action: 'ask', why: `${d.to} is working` };
+  // D: our full message still in the box after Send, same chat, recipient idle, 15 s gone, retry left
+  if (d.pressed && d.box.full && d.ageSec >= 15 && d.attempts < 2) return { action: 'press', why: 'level D: the message is still in the box after Send' };
+  // E: the ledger shows Send never started for this delivery
+  if (!d.pressed && !d.box.ours && d.attempts < 2) return { action: 'send', why: 'level E: Send never started for this delivery' };
+  return { action: 'ask', why: d.pressed ? 'Send started, so another send could duplicate it' : 'the box holds part of the message' };
+}
+async function runWatchdog(kind, why) {
+  if (wdRunning || R.busy) return;
+  wdRunning = true;
+  try {
+    const before = await wdFacts(kind, why);
+    const dec = wdDecide(before);
+    if (dec.action === 'none') return;
+    const fl = inflight();
+    let line = '', fixed = false;
+    if (dec.action === 'press' || dec.action === 'send') {
+      R.wd.count[fl.id] = (R.wd.count[fl.id] || 0) + 1; R.wd.hour = R.wd.hour.filter((t) => Date.now() - t < 3600000).concat(Date.now());
+      const wasBlocked = !!R.blocker; R.blocker = '';
+      modStatus(dec.action === 'press' ? `Watchdog: pressing Send in ${label(fl.to)}…` : `Watchdog: sending ${label(fl.from)} ${fl.num || '?'} to ${label(fl.to)}…`);
+      if (dec.action === 'press') await retryOnce(fl, 'text');
+      else { fl.evidence = 'E'; await submit(fl); }
+      modStatus('');
+      fixed = ['awaiting', 'completed'].includes(fl.state) && !R.blocker;
+      if (fixed && wasBlocked && !R.on && !R.manualOff && !R.waitingOn) setRelay(true, 'Relay back on after the watchdog fix.');
+      line = fixed ? `Auto-fixed: ${dec.action === 'press' ? `pressed Send again in ${label(fl.to)}` : `sent ${label(fl.from)} RESPONSE ${fl.num || '?'} to ${label(fl.to)}`} (${dec.why.replace(/^level \w: /, '')}). Relay continues.`
+        : await wdLine(await wdFacts(kind, R.blocker || why), { action: 'ask', why: `the automatic ${dec.action === 'press' ? 'press' : 'send'} didn't confirm` });
+    } else line = await wdLine(before, dec);
+    const after = await wdFacts(kind, R.blocker || why);
+    R.wd.log.push({ at: nowIso(), kind, action: fixed ? `fixed (${dec.action})` : 'asked Justin', line, before, after: after.fl });
+    if (R.wd.log.length > 40) R.wd.log.splice(0, R.wd.log.length - 40);
+    modMsg(fixed ? 'sys' : 'sys warn', (fixed ? '' : 'Watchdog: ') + line);
+    if (!fixed) recordError('Watchdog: ' + line);
+    autosave(); pushStatus();
+  } finally { wdRunning = false; modStatus(''); }
+}
+// One line for Justin: "[What stopped] because [cause]; [one action Justin can take]."
+async function wdLine(f, dec) {
+  const d = f.fl;
+  const fallback = d ? `Relay stopped on ${d.from} RESPONSE ${d.num} → ${d.to} because ${dec.why}; open ${d.toName} and tell the moderator "it arrived" if you see it or "resend" if it's missing.` : `Relay stopped because ${f.why}; tell the moderator "reset" to continue.`;
+  if (!settings.sumModel) return fallback;
+  const res = await window.api.call({ model: settings.sumModel, max_tokens: 120,
+    system: `You write ONE line for Justin's phone about why his AI relay stopped. Exact shape: "[What stopped] because [cause]; [one action Justin can take]." Max 40 words, plain words, no preamble. Actions he can take: open a chat and look; tell the moderator "it arrived", "resend", "reset" or "drop it"; close a document panel; go back to the original chat; sign in; wait for a usage limit. Pick the one action that fits the facts. Never say something was delivered unless the facts show it.`,
+    messages: [{ role: 'user', content: `Facts (from the app): ${JSON.stringify(f)}\nApp decision: ask Justin, because ${dec.why}.` }] }).catch((e) => ({ error: e.message }));
+  if (!res || res.error) return fallback;
+  const t = (res.data.content || []).filter((c) => c.type === 'text').map((c) => c.text).join(' ').replace(/\s+/g, ' ').trim();
+  return t && t.length < 400 ? t : fallback;
+}
+const EVIDENCE = { A: 'Verified in chat', B: 'Send inferred', C: 'Unconfirmed', D: 'Retry eligible', E: 'Not sent' };
 // Delivery is uncertain (lost confirmation, crash, restart): look at the destination before resending anything
 async function reconcile(e, r) {
   const p = panes[e.to]; const a = adapterFor(p);
   if (!a) return;
   if (e.destId === undefined || e.moved) { e.destId = destOf(e.to); e.moved = false; } // older records: the chat on screen now
   if (destState(e.to, e.destId) === 'moved') {
-    if (e.pressedAt) { await markSubmitted(e); return; } // sent in its chat; the answer is read when Justin is back there
+    // Send started in another chat: only that chat's box can tell, so wait until Justin is back there
+    if (e.pressedAt) { setPhase(`Waiting for ${label(e.to)}'s original chat to check ${label(e.from)} RESPONSE ${e.num || '?'}`); return; }
     await bindToScreen(e); // never pasted: it goes to the chat on screen
   }
   const c = await run(p, pgComposer, a.input, [a.reply, a.user].filter(Boolean).join(', ')).catch(() => null);
@@ -1687,7 +1791,7 @@ async function reconcile(e, r) {
   const age = Date.now() - new Date(e.pressedAt || e.queuedAt).getTime();
   if (!stillOurs(c.text, e.out) && !(e.fileCount && c.chips)) {
     if (e.pressedAt) { await markSubmitted(e); return; } // our message left the box after Send: delivered
-    if (e.out && e.attempts < 2) { note(`${label(e.from)} RESPONSE ${e.num || '?'} was never typed into ${label(e.to)}. Sending it now.`); await submit(e); return; }
+    if (e.out && e.attempts < 2) { e.evidence = 'E'; note(`${label(e.from)} RESPONSE ${e.num || '?'} was never typed into ${label(e.to)}. Sending it now.`); await submit(e); return; }
     block(`${label(e.from)} RESPONSE ${e.num || '?'} couldn't be sent to ${label(e.to)}. Tell the moderator "resend" or "reset".`); return;
   }
   if (e.out && boxHasAll(c.text, e.out)) { // our message is still in the box
@@ -1753,7 +1857,7 @@ function deliveryText() {
   if (R.blocker) return { cls: 'blocked', text: `Blocked: ${R.blocker}${held}` };
   if (fl) {
     const what = `${label(fl.from)} R${fl.num || '?'} → ${label(fl.to)}`;
-    const st = fl.state === 'queued' ? 'sending…' : fl.state === 'uncertain' ? 'checking whether it arrived…' : `delivered ${fmtTime(fl.awaitingAt)} · waiting for reply`;
+    const st = fl.state === 'queued' ? 'sending…' : fl.state === 'uncertain' ? 'checking whether it arrived…' : `${fl.evidence === 'A' ? 'verified in chat' : 'sent'} ${fmtTime(fl.awaitingAt)} · waiting for reply`;
     return { cls: 'live', text: `${what} · ${st}${held}` };
   }
   const last = [...R.ledger].reverse().find((x) => x.awaitingAt);
@@ -2183,6 +2287,7 @@ async function runTool(name, x) {
     }
     case 'relay_control':
       if (x.action === 'reset') return await resetRelay();
+      R.manualOff = x.action === 'off';
       setRelay(x.action === 'on');
       return { relay: R.on ? 'on' : 'off' };
     case 'check_panes':
@@ -2557,7 +2662,7 @@ async function runDoctor(auto = false) {
     if (fl && (fl.state === 'queued' || fl.state === 'uncertain')) {
       let stuck = false; try { const c = await run(panes[fl.to], pgComposer, adapterFor(panes[fl.to]).input, ''); stuck = c && (c.chips || c.text); } catch {}
       add('problem', 'Message delivery', stuck ? `${label(fl.from)} RESPONSE ${fl.num || '?'} is sitting unsent in ${aiShort(fl.to)}'s box.` : `Not sure ${label(fl.from)} RESPONSE ${fl.num || '?'} reached ${aiShort(fl.to)}.`, '', stuck && !fl.fileCount ? [['Press send', () => pressOnce(panes[fl.to], fl.destId, boxCanon(fl.out)).catch((err) => note(err.message, true))]] : [['It arrived', () => runTool('resolve_delivery', { action: 'mark_arrived' })], ['Resend', () => runTool('resolve_delivery', { action: 'resend' })]]);
-    } else add('ok', 'Message delivery', fl ? `${fl.num || 'last message'} reached ${aiShort(fl.to)} ${fmtTime(fl.awaitingAt || fl.queuedAt)}` : 'nothing in flight');
+    } else add('ok', 'Message delivery', fl ? `${fl.num || 'last message'} reached ${aiShort(fl.to)} ${fmtTime(fl.awaitingAt || fl.queuedAt)}${fl.evidence ? ` (${EVIDENCE[fl.evidence]})` : ''}` : 'nothing in flight');
     // 6. Reply format
     if (fl && fl.state === 'awaiting' && !working[fl.to]) {
       const r = await readPane(fl.to).catch(() => null);
@@ -2918,7 +3023,8 @@ async function debugReport() {
   [0, 1].forEach((i) => { if (R.permHtml[i]) lines.push(`Permission prompt seen in AI ${i + 1}${R.perm[i] ? ' (showing now)' : ''}: ${R.permHtml[i].replace(/\s+/g, ' ').slice(0, 1500)}`); });
   if (doctor) lines.push(doctorText());
   lines.push(`Last send attempt: AI 1 ${R.sendNote[0] || '-'} · AI 2 ${R.sendNote[1] || '-'}`);
-  lines.push('Recent deliveries: ' + (R.ledger.slice(-6).map((y) => `${label(y.from)} R${y.num || '?'}→${label(y.to)} ${y.state}${y.attempts > 1 ? ` (${y.attempts} tries)` : ''}`).join(' | ') || 'none'));
+  lines.push('Recent deliveries: ' + (R.ledger.slice(-6).map((y) => `${label(y.from)} R${y.num || '?'}→${label(y.to)} ${y.state}${y.evidence ? ` [${EVIDENCE[y.evidence]}]` : ''}${y.attempts > 1 ? ` (${y.attempts} tries)` : ''}`).join(' | ') || 'none'));
+  if (R.wd && R.wd.log.length) lines.push('Watchdog: ' + R.wd.log.slice(-5).map((x) => `${hm(x.at)} ${x.action}: ${x.line}`).join(' | '));
   lines.push(`Busy: ${isBusy() ? 'YES' : 'no'} (AI 1 working: ${working[0]}, AI 2 working: ${working[1]}, sending: ${R.busy})`);
   lines.push(`Relay: ${relayStatus()}
 Safe for Justin to type in the chats: ${isBusy() ? 'NO (an AI is working or the relay is sending)' : 'yes'} · task: ${short(R.task, 120) || '(none)'}`);
@@ -2969,7 +3075,7 @@ function startNewSession() { session = { id: makeSessionId(), created: new Date(
 function snapshot() {
   return {
     id: session.id, created: session.created, updated: new Date().toISOString(), driveFolder: session.driveFolder || '', name: session.name || '', driveBacked: !!session.driveBacked,
-    title: short(sessionTitle(), 90), task: R.task, urls: panes.map(curUrl), introduced: R.introduced, introChats: R.introChats, lastFrom: R.lastFrom, queued: R.queued, preapproved: R.preapproved, seen: R.seen,
+    title: short(sessionTitle(), 90), task: R.task, urls: panes.map(curUrl), introduced: R.introduced, introChats: R.introChats, wd: R.wd, lastFrom: R.lastFrom, queued: R.queued, preapproved: R.preapproved, seen: R.seen,
     ledger: R.ledger, inflight: R.inflight, known: R.known, held: R.held, blocker: R.blocker, keyVersion: KEY_VERSION, convIds: R.convIds, sentHeads: R.sentHeads, chipped: R.chipped, nums: R.nums, lastIn: R.lastIn, remind: R.remind, private: R.private,
     questions, summaryText, chatLog: chatLog.slice(-300), modHistory: modHistory.slice(-60),
     logEntries: logEntries.map((e) => ({ ...e, time: e.time instanceof Date ? e.time.toISOString() : e.time }))
@@ -3007,7 +3113,7 @@ function updateSessionName() {
 function applySession(j, loadUrls) {
   restoring = true;
   session = { id: j.id, created: j.created, driveFolder: j.driveFolder || '', name: j.name || '', driveBacked: !!j.driveBacked };
-  R.task = j.task || ''; R.introduced = j.introduced || [false, false]; R.introChats = j.introChats || {}; R.lastFrom = j.lastFrom ?? null;
+  R.task = j.task || ''; R.introduced = j.introduced || [false, false]; R.introChats = j.introChats || {}; R.wd = j.wd || { count: {}, hour: [], log: [] }; R.lastFrom = j.lastFrom ?? null;
   R.queued = j.queued || [[], []]; R.preapproved = j.preapproved || []; R.turn = 0; R.complete = [false, false];
   R.seen = j.seen || ['', ''];
   R.ledger = j.ledger || []; R.inflight = j.inflight || null; R.known = j.known || [[], []]; R.held = j.held || []; R.blocker = j.blocker || '';
@@ -3099,7 +3205,7 @@ async function init() {
   $('#renameSave').onclick = doRename;
   $('#renameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doRename(); } if (e.key === 'Escape') { e.stopPropagation(); showRename(false); } });
   refreshSessionList();
-  $('#relayBtn').onclick = () => setRelay(!R.on);
+  $('#relayBtn').onclick = () => { R.manualOff = R.on; setRelay(!R.on); };
   $('#task').addEventListener('change', () => { R.task = $('#task').value.trim(); autosave(); });
   $('#maxTurns').onchange = updateControls;
   $('#settingsBtn').onclick = () => { window.__setMenu(false); openSettings(); };
